@@ -1,0 +1,237 @@
+"""Where the bar meets the operating system.
+
+Finding the Claude window and its bounds, keeping the bar above it, allowing one bar at a
+time, and reading the title bar's colour. Windows is tested on a real desktop; macOS is
+experimental and has only been run against recorded System Events answers.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+
+@dataclass(frozen=True)
+class Rect:
+    left: int
+    top: int
+    right: int
+    bottom: int
+
+
+ERROR_ALREADY_EXISTS = 183
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+DWMWA_EXTENDED_FRAME_BOUNDS = 9
+GA_ROOT = 2
+GWLP_HWNDPARENT = -8
+
+
+class WindowsDesktop:
+    font_family = "Segoe UI"
+    right_gap = 352
+    top_offset = 8
+
+    def __init__(self) -> None:
+        import ctypes
+        import ctypes.wintypes as wt
+
+        self.ctypes, self.wt = ctypes, wt
+        self.user32 = ctypes.windll.user32
+        self.kernel32 = ctypes.windll.kernel32
+        self.dwmapi = ctypes.windll.dwmapi
+        self.user32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
+        self.user32.SetWindowLongPtrW.argtypes = [wt.HWND, ctypes.c_int, ctypes.c_ssize_t]
+        self.user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+        self.user32.GetWindowLongPtrW.argtypes = [wt.HWND, ctypes.c_int]
+        self.user32.GetAncestor.restype = wt.HWND
+        self.user32.GetAncestor.argtypes = [wt.HWND, ctypes.c_uint]
+
+    def prepare(self) -> None:
+        try:
+            self.ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        except OSError:
+            self.user32.SetProcessDPIAware()
+
+    def lock(self, folder: Path) -> bool:
+        self.kernel32.CreateMutexW(None, False, "Local\\claude-session-control-bar")
+        return self.kernel32.GetLastError() != ERROR_ALREADY_EXISTS
+
+    def process_exe(self, hwnd: int) -> str:
+        ctypes, wt = self.ctypes, self.wt
+        pid = wt.DWORD()
+        self.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        handle = self.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
+        if not handle:
+            return ""
+        try:
+            size = wt.DWORD(1024)
+            buf = ctypes.create_unicode_buffer(size.value)
+            if not self.kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+                return ""
+            return buf.value
+        finally:
+            self.kernel32.CloseHandle(handle)
+
+    def find_claude(self) -> int | None:
+        ctypes, wt, user32 = self.ctypes, self.wt, self.user32
+        found: list[int] = []
+
+        @ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+        def visit(hwnd: int, _: int) -> bool:
+            if not user32.IsWindowVisible(hwnd):
+                return True
+            title = ctypes.create_unicode_buffer(64)
+            user32.GetWindowTextW(hwnd, title, 64)
+            if title.value == "Claude" and Path(self.process_exe(hwnd)).name.lower() == "claude.exe":
+                found.append(hwnd)
+                return False
+            return True
+
+        user32.EnumWindows(visit, 0)
+        return found[0] if found else None
+
+    def is_alive(self, handle: int) -> bool:
+        return bool(self.user32.IsWindow(handle))
+
+    def is_hidden(self, handle: int) -> bool:
+        return bool(self.user32.IsIconic(handle))
+
+    def bounds(self, handle: int) -> Rect:
+        rect = self.wt.RECT()
+        self.dwmapi.DwmGetWindowAttribute(
+            self.wt.HWND(handle), DWMWA_EXTENDED_FRAME_BOUNDS, self.ctypes.byref(rect), self.ctypes.sizeof(rect)
+        )
+        return Rect(rect.left, rect.top, rect.right, rect.bottom)
+
+    def attach(self, widget, handle: int) -> None:
+        """Make the Claude window the bar's owner: it stays above Claude and hides with it."""
+        hwnd = self.user32.GetAncestor(widget.winfo_id(), GA_ROOT) or 0
+        if self.user32.GetWindowLongPtrW(hwnd, GWLP_HWNDPARENT) != handle:
+            self.user32.SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, handle)
+
+    def pixel(self, x: int, y: int) -> str:
+        hdc = self.user32.GetDC(0)
+        try:
+            value = self.ctypes.windll.gdi32.GetPixel(hdc, x, y)
+        finally:
+            self.user32.ReleaseDC(0, hdc)
+        return f"#{value & 0xFF:02x}{(value >> 8) & 0xFF:02x}{(value >> 16) & 0xFF:02x}"
+
+    def background(self, left: int, y: int) -> str | None:
+        """The title bar's colour just left of the bar; two points must agree."""
+        near, far = self.pixel(left - 6, y), self.pixel(left - 40, y)
+        return near if near == far else None
+
+
+Runner = Callable[[list[str]], str]
+
+
+def run_command(argv: list[str]) -> str:
+    return subprocess.run(argv, capture_output=True, text=True, timeout=5).stdout.strip()
+
+
+MAC_WINDOW_SCRIPT = """
+tell application "System Events"
+    set frontName to name of first application process whose frontmost is true
+    if not (exists process "Claude") then return "none|" & frontName
+    tell process "Claude"
+        if (count of windows) is 0 then return "none|" & frontName
+        set {x, y} to position of front window
+        set {w, h} to size of front window
+    end tell
+end tell
+return "window|" & frontName & "|" & x & "|" & y & "|" & w & "|" & h
+"""
+
+# The bar's own process is frontmost while it is being clicked; that must not hide it.
+MAC_SHOWN_WITH = {"Claude", "Python", "python3", "Python3"}
+
+
+class MacDesktop:
+    font_family = "Helvetica Neue"
+    right_gap = 160
+    top_offset = 4
+
+    def __init__(self, run: Runner = run_command, now: Callable[[], float] = time.monotonic) -> None:
+        self.run = run
+        self.now = now
+        self.state: tuple[str, Rect | None] = ("", None)
+        self.state_at = -1.0
+        self.appearance: str | None = None
+        self.appearance_at = -1.0
+        self.lock_file = None
+
+    def prepare(self) -> None:
+        return None
+
+    def lock(self, folder: Path) -> bool:
+        import fcntl
+
+        self.lock_file = open(folder / "bar.lock", "w")
+        try:
+            fcntl.flock(self.lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return False
+        return True
+
+    def read_window(self) -> tuple[str, Rect | None]:
+        if self.now() - self.state_at < 0.5:
+            return self.state
+        self.state_at = self.now()
+        parts = self.run(["osascript", "-e", MAC_WINDOW_SCRIPT]).split("|")
+        if len(parts) == 6 and parts[0] == "window":
+            try:
+                x, y, w, h = (int(float(v)) for v in parts[2:])
+                self.state = (parts[1], Rect(x, y, x + w, y + h))
+            except ValueError:
+                self.state = (parts[1], None)
+        else:
+            self.state = (parts[1] if len(parts) > 1 else "", None)
+        return self.state
+
+    def find_claude(self) -> str | None:
+        return "claude" if self.read_window()[1] is not None else None
+
+    def is_alive(self, handle: str) -> bool:
+        return self.read_window()[1] is not None
+
+    def is_hidden(self, handle: str) -> bool:
+        return self.read_window()[0] not in MAC_SHOWN_WITH
+
+    def bounds(self, handle: str) -> Rect:
+        rect = self.read_window()[1]
+        return rect if rect is not None else Rect(0, 0, 0, 0)
+
+    def attach(self, widget, handle: str) -> None:
+        """macOS has no owner windows across apps: float while Claude is in front."""
+        widget.attributes("-topmost", True)
+
+    def background(self, left: int, y: int) -> str | None:
+        if self.now() - self.appearance_at >= 5.0:
+            self.appearance_at = self.now()
+            dark = self.run(["defaults", "read", "-g", "AppleInterfaceStyle"]) == "Dark"
+            self.appearance = "#262624" if dark else "#efeeea"
+        return self.appearance
+
+
+def choose_desktop():
+    if sys.platform == "win32":
+        return WindowsDesktop()
+    if sys.platform == "darwin":
+        return MacDesktop()
+    raise SystemExit(f"SessionControl's bar supports Windows and macOS, not {sys.platform}")
+
+
+def config_number(folder: Path, key: str, default: int) -> int:
+    """A placement override from config.json (barRight, barTop), for title bars this does not know."""
+    try:
+        value = json.loads((folder / "config.json").read_text(encoding="utf-8")).get(key)
+    except (OSError, ValueError):
+        return default
+    return int(value) if isinstance(value, (int, float)) else default
+

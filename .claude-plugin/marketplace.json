@@ -1,0 +1,5 @@
+{
+  "name": "claude-session-control",
+  "owner": { "name": "GiulioDER" },
+  "plugins": [{ "name": "session-control", "source": "./" }]
+}

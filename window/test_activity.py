@@ -1,0 +1,122 @@
+"""Tests for activity.py on a temporary copy of the app's file layout.
+
+Run: python window/test_activity.py
+
+Red proof, recorded 2026-11-29 on a scratch copy of activity.py:
+- scan() taking the transcript's file time instead of last_entry_time(): test_rewritten_old_transcript_is_idle
+  fails (the 20 November transcript the app rewrote counted as working).
+- scan() without the is_finished() check: test_finished_subagent_is_not_counted fails (1 subagent).
+- scan() without the SUBAGENT_STALE_SECONDS guard: test_subagent_left_by_a_crash_is_not_counted fails.
+- scan() without the is_archived skip: test_archived_session_is_skipped fails.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import time
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+
+import activity  # noqa: E402 the path line above makes the sibling module importable
+
+NOW = 1_800_000_000.0
+
+
+def stamp(at: float) -> str:
+    return datetime.fromtimestamp(at, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+class Layout:
+    def __init__(self, root: Path) -> None:
+        self.roots = activity.Roots(root / "sessions", root / "projects", root / "temp")
+        for path in (self.roots.sessions / "a" / "b", self.roots.projects / "proj", self.roots.temp / "hash"):
+            path.mkdir(parents=True)
+
+    def session(self, local_id: str, cli_id: str, is_archived: bool = False) -> None:
+        record = {"sessionId": local_id, "cliSessionId": cli_id, "isArchived": is_archived}
+        (self.roots.sessions / "a" / "b" / f"{local_id}.json").write_text(json.dumps(record))
+
+    def transcript(self, cli_id: str, entry_at: float, written_at: float) -> None:
+        path = self.roots.projects / "proj" / f"{cli_id}.jsonl"
+        path.write_text(json.dumps({"type": "assistant", "timestamp": stamp(entry_at)}) + "\n")
+        os.utime(path, (written_at, written_at))
+
+    def subagent(self, cli_id: str, name: str, finished: bool | None, written_at: float) -> None:
+        folder = self.roots.projects / "proj" / cli_id / "subagents"
+        folder.mkdir(parents=True, exist_ok=True)
+        log = folder / f"agent-{name}.jsonl"
+        log.write_text("{}\n")
+        os.utime(log, (written_at, written_at))
+        meta = {} if finished is None else {"finished": finished}
+        (folder / f"agent-{name}.meta.json").write_text(json.dumps(meta))
+
+    def task(self, cli_id: str, written_at: float) -> None:
+        folder = self.roots.temp / "hash" / cli_id / "tasks"
+        folder.mkdir(parents=True)
+        output = folder / "x.output"
+        output.write_text("line\n")
+        os.utime(output, (written_at, written_at))
+
+
+class ScanTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.layout = Layout(Path(self.tmp.name))
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def working(self) -> dict[str, activity.Session]:
+        return {s.local_id: s for s in activity.scan(self.layout.roots, NOW)}
+
+    def test_recent_transcript_entry_is_working(self) -> None:
+        self.layout.session("local_a", "cli-a")
+        self.layout.transcript("cli-a", entry_at=NOW - 10, written_at=NOW - 10)
+        self.assertEqual(self.working()["local_a"].reasons, ["transcript"])
+
+    def test_rewritten_old_transcript_is_idle(self) -> None:
+        """The app rewrites old transcripts: a fresh file time with an old newest entry is idle."""
+        self.layout.session("local_a", "cli-a")
+        self.layout.transcript("cli-a", entry_at=NOW - 9 * 86400, written_at=NOW - 5)
+        self.assertNotIn("local_a", self.working())
+
+    def test_running_subagent_counts_after_the_turn_ended(self) -> None:
+        self.layout.session("local_a", "cli-a")
+        self.layout.transcript("cli-a", entry_at=NOW - 3600, written_at=NOW - 3600)
+        self.layout.subagent("cli-a", "one", finished=None, written_at=NOW - 30)
+        self.layout.subagent("cli-a", "two", finished=False, written_at=NOW - 300)
+        self.assertEqual(self.working()["local_a"].subagents, 2)
+
+    def test_finished_subagent_is_not_counted(self) -> None:
+        self.layout.session("local_a", "cli-a")
+        self.layout.subagent("cli-a", "one", finished=True, written_at=NOW - 5)
+        self.assertNotIn("local_a", self.working())
+
+    def test_subagent_left_by_a_crash_is_not_counted(self) -> None:
+        self.layout.session("local_a", "cli-a")
+        self.layout.subagent("cli-a", "one", finished=None, written_at=NOW - 3 * 3600)
+        self.assertNotIn("local_a", self.working())
+
+    def test_background_task_output_counts(self) -> None:
+        self.layout.session("local_a", "cli-a")
+        self.layout.task("cli-a", written_at=NOW - 20)
+        self.assertEqual(self.working()["local_a"].tasks, 1)
+
+    def test_archived_session_is_skipped(self) -> None:
+        self.layout.session("local_a", "cli-a", is_archived=True)
+        self.layout.transcript("cli-a", entry_at=NOW - 5, written_at=NOW - 5)
+        self.assertNotIn("local_a", self.working())
+
+    def test_missing_layout_finds_nothing(self) -> None:
+        roots = activity.Roots(Path(self.tmp.name) / "no", Path(self.tmp.name) / "no", Path(self.tmp.name) / "no")
+        self.assertEqual(activity.scan(roots, time.time()), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,403 @@
+import { expect, test } from 'claude-code/testing'
+
+const PANE = {
+  plugin: 'session-control',
+  component: 'Pane',
+  requestId: 'session-control',
+  surface: 'desktop',
+  props: {
+    title: 'Session control',
+    isFocused: false,
+    bodyColumns: 40,
+    placement: 'dock',
+    scroll: { offset: 0, bodyRows: 20 },
+    view: {},
+  },
+} as const
+
+// The app's own answer when list_sessions output passes the tool-output cap, as the
+// status tool reported it on 2026-11-29 for `limit: 200` over ~100 open sessions.
+const OVER_CAP =
+  'Error: result (73,459 characters across 1,935 lines) exceeds maximum allowed tokens. Output has been saved to C:\\x.txt'
+const CAP_ROWS = 60
+
+const fixture = () => [
+  { sessionId: 'local_a', title: 'A', isArchived: false, isRunning: true },
+  { sessionId: 'local_b', title: 'B', isArchived: false, isRunning: true },
+  { sessionId: 'local_c', title: 'C', isArchived: false, isRunning: false },
+  { sessionId: 'local_d', title: 'D', isArchived: true, isRunning: true },
+]
+
+type Row = ReturnType<typeof fixture>[number]
+
+type Call = { tool: string; session_id?: string; message?: string; limit?: number; group?: string }
+
+type Body = Extract<Parameters<typeof test>[1], (...args: never[]) => unknown>
+
+const NOW = 1_700_000_000_000
+const BRIDGE = 'C:/h/.claude/session-control'
+
+// The engine hands fs hooks Windows paths with backslashes; the fixture keys them one way.
+const norm = (path: unknown) => String(path).replaceAll('\\', '/')
+
+const system: { os: string | undefined } = { os: 'Windows_NT' }
+
+function engine(on: Parameters<Body>[1], sessions: Row[], failFor: string[] = []) {
+  const calls: Call[] = []
+  const store = new Map<string, unknown>()
+  const files = new Map<string, string>()
+  on('tool.call', (_, e) => {
+    const call = e as unknown as Call
+    calls.push({ tool: call.tool, session_id: call.session_id, message: call.message, limit: call.limit, group: call.group })
+    if (call.tool.endsWith('list_sessions')) {
+      const listed = call.group === undefined ? sessions : sessions.filter(r => (r as { group?: string }).group === call.group)
+      const text = (call.limit ?? 20) > CAP_ROWS ? OVER_CAP : JSON.stringify(listed)
+
+      return { result: {}, text }
+    }
+    if (call.session_id !== undefined && failFor.includes(call.session_id)) {
+      return { result: {}, text: 'Error: session is not reachable', isError: true }
+    }
+
+    return { result: {}, text: 'ok (delivery: queued)' }
+  })
+  on('store.get', (_, e) => ({ value: store.get(e.key) }))
+  on('store.set', (_, e) => {
+    store.set(e.key, e.value)
+
+    return { value: undefined }
+  })
+  on('store.delete', (_, e) => {
+    store.delete(e.key)
+
+    return { value: undefined }
+  })
+  on('clock.now', () => ({ value: NOW }))
+  on('clock.sleep', () => ({ value: undefined }))
+  on('clock.every', () => ({ value: undefined }))
+  on('session.id', () => ({ value: 'cli-me' }))
+  on('env.get', (_, e) => ({ value: e.name === 'OS' ? system.os : 'C:/h' }))
+  on('fs.exists', (_, e) => ({ value: files.has(norm(e.path)) }))
+  on('fs.read', (_, e) => {
+    const text = files.get(norm(e.path))
+    if (text === undefined) throw new Error('missing')
+
+    return { value: text }
+  })
+  on('fs.write', (_, e) => {
+    files.set(norm(e.path), String(e.text))
+
+    return { value: undefined }
+  })
+  on('command.register', () => ({ value: { command: 'session-control' } }))
+  on('tool.register', () => ({ value: { tool: 'mcp__session-control__status' } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  const spawns: string[][] = []
+  on('process.spawn', async function* (_, e) {
+    spawns.push([...e.argv])
+
+    return { value: { code: 0, signal: null } }
+  })
+
+  return { calls, store, files, spawns }
+}
+
+const sentTo = (calls: Call[], tool: string) => calls.filter(c => c.tool.endsWith(tool)).map(c => c.session_id)
+
+/**
+ * Invariant: the second press of Stop interrupts every running session, the first none.
+ * Red proof 2026-11-29: pressConfirmed without the armed check fails on `toEqual([])`;
+ * listSessions without the `!r.isArchived` filter fails with local_d stopped.
+ */
+test('one press on Stop interrupts nothing; a second press stops every running session', async ($, on) => {
+  const { calls } = engine(on, fixture())
+  const ui = await $.ui.mount(PANE)
+
+  await ui.press({ key: 'stop' })
+  expect(sentTo(calls, 'stop_session')).toEqual([])
+  expect((await ui.find({ type: 'Button', key: 'stop' }))?.text).toBe('Confirm stop')
+
+  await ui.press({ key: 'stop' })
+  expect(sentTo(calls, 'stop_session')).toEqual(['local_a', 'local_b'])
+  await ui.unmount()
+})
+
+/**
+ * Invariant: the session list is asked for with a limit whose answer fits under the app's
+ * tool-output cap, so the control reaches the sessions at all.
+ * Red proof 2026-11-29: LIST_LIMIT set back to 200 makes list_sessions answer OVER_CAP and
+ * this test fails with no session paused (the defect the user saw in the app).
+ */
+test('Pause reaches every running session when many sessions are open', async ($, on) => {
+  const { calls } = engine(on, fixture())
+  const ui = await $.ui.mount(PANE)
+
+  await ui.press({ key: 'pause' })
+  expect(sentTo(calls, 'send_message')).toEqual(['local_a', 'local_b'])
+  await ui.unmount()
+})
+
+/**
+ * Invariant: one session that refuses the control does not keep it from the others.
+ * Red proof 2026-11-29: eachSession without its per-session try (the loop throwing on the
+ * first failure) fails with only local_a attempted and local_b never messaged.
+ */
+test('a session that fails does not stop the control reaching the rest', async ($, on) => {
+  const { calls, store } = engine(on, fixture(), ['local_a'])
+  const ui = await $.ui.mount(PANE)
+
+  await ui.press({ key: 'pause' })
+  expect(sentTo(calls, 'send_message')).toEqual(['local_a', 'local_b'])
+  expect(store.get('paused')).toEqual(['local_b'])
+  expect((await ui.find({ type: 'Text', text: /paused 1 of 2/ }))?.text).toContain('failed')
+  await ui.unmount()
+})
+
+/**
+ * Invariant: Pause messages running sessions only; one press of Resume messages the paused
+ * ones that are idle.
+ * Red proof 2026-11-29: the Resume Button wired to the old two-press confirm fails with no
+ * session resumed after one press.
+ * Red proof 2026-11-29: doPause over every open session fails with local_c messaged.
+ */
+test('Pause messages each running session once; Resume on one press messages the paused ones', async ($, on) => {
+  const sessions = fixture()
+  const { calls, store } = engine(on, sessions)
+  const ui = await $.ui.mount(PANE)
+
+  await ui.press({ key: 'pause' })
+  const paused = calls.filter(c => c.tool.endsWith('send_message'))
+  expect(paused.map(c => c.session_id)).toEqual(['local_a', 'local_b'])
+  expect(paused[0]?.message).toContain('~/.claude/handoff/local_a.md')
+  expect(store.get('paused')).toEqual(['local_a', 'local_b'])
+
+  for (const s of sessions) s.isRunning = false
+  calls.length = 0
+  await ui.press({ key: 'resume' })
+  const resumed = calls.filter(c => c.tool.endsWith('send_message'))
+  expect(resumed.map(c => c.session_id)).toEqual(['local_a', 'local_b'])
+  expect(resumed[0]?.message).toContain('RESUME')
+  expect(store.get('paused')).toEqual([])
+  await ui.unmount()
+})
+
+/**
+ * Invariant: sessions working when the controller last ran are resumed after a crash.
+ * Red proof 2026-11-29: noteCrash without the KEY_RECOVER write fails, `recover` undefined.
+ */
+test('Resume also restarts sessions that were working when the controller last ran', async ($, on) => {
+  const sessions = fixture().map(s => ({ ...s, isRunning: false }))
+  const { calls, store } = engine(on, sessions)
+  store.set('heartbeat', NOW - 120_000)
+  store.set('lastRunning', ['local_b', 'local_c'])
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  expect(store.get('recover')).toEqual(['local_b', 'local_c'])
+
+  const ui = await $.ui.mount(PANE)
+  await ui.press({ key: 'resume' })
+  expect(sentTo(calls, 'send_message')).toEqual(['local_b', 'local_c'])
+  await ui.unmount()
+})
+
+/**
+ * Invariant: the count is the running, non-archived sessions.
+ * Red proof 2026-11-29: listSessions without the `!r.isArchived` filter shows 3.
+ */
+test('the count shows sessions that are working, archived ones left out', async ($, on) => {
+  engine(on, fixture())
+  const ui = await $.ui.mount(PANE)
+  await ui.press({ key: 'pause' })
+
+  expect((await ui.find({ type: 'Text', text: /^2$/ }))?.text).toBe('2')
+  await ui.unmount()
+})
+
+type Scan = { scannedAt: number; working: { sessionId: string; cliIds: string[]; subagents: number; reasons: string[] }[] }
+
+async function asController($: Parameters<Body>[0], files: Map<string, string>, scan: Scan) {
+  files.set(`${BRIDGE}/activity.json`, JSON.stringify(scan))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+}
+
+const BACKGROUND = { sessionId: 'local_c', cliIds: ['cli-c'], subagents: 2, reasons: ['2 subagents'] }
+const SELF = { sessionId: 'local_me', cliIds: ['cli-me'], subagents: 0, reasons: ['transcript'] }
+
+/**
+ * Invariant: a session the app calls idle but whose subagents still run counts as working
+ * and gets Pause; this session never does, and a stale scan adds nobody.
+ * Red proof 2026-11-29: findWorking without the activity merge (turns only) fails with
+ * nothing paused; without the `!a.cliIds.includes(me)` filter local_me is paused too;
+ * without the ACTIVITY_FRESH_MS check the stale test pauses local_c.
+ */
+test('a session busy only with subagents is paused, this session is not', async ($, on) => {
+  const sessions = fixture().map(s => ({ ...s, isRunning: false }))
+  const { calls, files } = engine(on, sessions)
+  await asController($, files, { scannedAt: NOW, working: [BACKGROUND, SELF] })
+  const ui = await $.ui.mount(PANE)
+
+  await ui.press({ key: 'pause' })
+  expect(sentTo(calls, 'send_message')).toEqual(['local_c'])
+  expect((await ui.find({ type: 'Text', text: /subagents/ }))?.text).toBe('working, 2 subagents')
+  await ui.unmount()
+})
+
+test('a stale activity scan adds no session', async ($, on) => {
+  const sessions = fixture().map(s => ({ ...s, isRunning: false }))
+  const { calls, files } = engine(on, sessions)
+  await asController($, files, { scannedAt: NOW - 60_000, working: [BACKGROUND] })
+  const ui = await $.ui.mount(PANE)
+
+  await ui.press({ key: 'pause' })
+  expect(sentTo(calls, 'send_message')).toEqual([])
+  await ui.unmount()
+})
+
+/**
+ * Invariant: Stop interrupts a session in a turn and tells every working session to stop
+ * its subagents and background tasks, since the app's stop leaves an idle session's alone.
+ * Red proof 2026-11-29: eachSession without the stopText message fails with no message to
+ * local_c; stopping every target with stop_session fails with local_c in stop_session.
+ */
+test('Stop interrupts turns and tells background work to stop', async ($, on) => {
+  const sessions = fixture().map(s => ({ ...s, isRunning: s.sessionId === 'local_a' }))
+  const { calls, files } = engine(on, sessions)
+  await asController($, files, { scannedAt: NOW, working: [BACKGROUND] })
+  const ui = await $.ui.mount(PANE)
+
+  await ui.press({ key: 'stop' })
+  await ui.press({ key: 'stop' })
+  expect(sentTo(calls, 'stop_session')).toEqual(['local_a'])
+  expect(sentTo(calls, 'send_message')).toEqual(['local_a', 'local_c'])
+  expect(calls.find(c => c.session_id === 'local_c')?.message).toContain('TaskStop')
+  await ui.unmount()
+})
+
+/**
+ * Invariant: while another live session holds the lease, this session controls nothing;
+ * once that lease goes stale, this session takes it.
+ * Red proof 2026-11-29: tryLead without the `isFree` check (always taking the lease) fails
+ * the first test with this session polling; tryLead without the LEASE_STALE_MS age test
+ * (a lease never expiring) fails the second with no poll.
+ */
+test('a live lease held by another session keeps this one quiet', async ($, on) => {
+  const { calls, files } = engine(on, fixture())
+  files.set(`${BRIDGE}/lease.json`, JSON.stringify({ sessionId: 'cli-other', heartbeatAt: NOW - 2_000 }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  expect(sentTo(calls, 'list_sessions')).toEqual([])
+  expect(JSON.parse(files.get(`${BRIDGE}/lease.json`) ?? '{}').sessionId).toBe('cli-other')
+})
+
+test('a stale lease is taken over', async ($, on) => {
+  const { calls, files } = engine(on, fixture())
+  files.set(`${BRIDGE}/lease.json`, JSON.stringify({ sessionId: 'cli-other', heartbeatAt: NOW - 60_000 }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  expect(JSON.parse(files.get(`${BRIDGE}/lease.json`) ?? '{}').sessionId).toBe('cli-me')
+  expect(calls.some(c => c.tool.endsWith('list_sessions'))).toBe(true)
+})
+
+/**
+ * Invariant: with a group in config.json, the bar lists and acts on that group alone,
+ * activity-only sessions outside it included.
+ * Red proof 2026-11-29: listSessions without the group argument fails with local_a and
+ * local_b paused; findWorking without the `scoped` filter fails with local_c paused.
+ */
+test('a scope limits the controls to one sidebar group', async ($, on) => {
+  const sessions = fixture().map(s => ({ ...s, group: s.sessionId === 'local_b' ? 'test' : undefined }))
+  const { calls, files } = engine(on, sessions)
+  files.set(`${BRIDGE}/config.json`, JSON.stringify({ group: 'test' }))
+  await asController($, files, { scannedAt: NOW, working: [BACKGROUND] })
+  const ui = await $.ui.mount(PANE)
+
+  await ui.press({ key: 'pause' })
+  expect(sentTo(calls, 'send_message')).toEqual(['local_b'])
+  expect(calls.find(c => c.tool.endsWith('list_sessions'))?.group).toBe('test')
+  await ui.unmount()
+})
+
+/**
+ * Invariant: Resume pressed while paused sessions are still busy (here, obeying Stop)
+ * keeps them paused, and a later Resume reaches them. Seen live on 2026-11-29: Resume at
+ * 16:25:36 logged "resumed 0" and dropped both paused test sessions.
+ * Red proof 2026-11-29: doResume deleting KEY_PAUSED outright (the code that ran live)
+ * fails with the second Resume messaging nobody.
+ */
+test('Resume keeps busy paused sessions for the next press', async ($, on) => {
+  const sessions = fixture()
+  const { calls, store } = engine(on, sessions)
+  const ui = await $.ui.mount(PANE)
+
+  await ui.press({ key: 'pause' })
+  calls.length = 0
+  await ui.press({ key: 'resume' })
+  expect(sentTo(calls, 'send_message')).toEqual([])
+  expect(store.get('paused')).toEqual(['local_a', 'local_b'])
+
+  for (const s of sessions) s.isRunning = false
+  await ui.press({ key: 'resume' })
+  expect(sentTo(calls, 'send_message')).toEqual(['local_a', 'local_b'])
+  await ui.unmount()
+})
+
+/**
+ * Invariant: after a reload, the session holding the lease polls again, even though the
+ * view it saved before the reload still says it is the controller. Seen live on
+ * 2026-11-29: the bar read "controller offline" after a reload while the lease stayed fresh.
+ * Red proof 2026-11-29: tryLead deciding from the saved `isController` (the code that ran
+ * live) fails with no list_sessions call.
+ */
+test('a reloaded controller starts polling again', async ($, on) => {
+  const { calls, files } = engine(on, fixture())
+  files.set(`${BRIDGE}/lease.json`, JSON.stringify({ sessionId: 'cli-me', heartbeatAt: NOW - 2_000 }))
+  const saved = { working: 2, log: [], armed: null, busy: null, error: null, pending: 0, subagents: 0, isScanned: true, isController: true }
+  let held = { value: { shape: 'view-4', value: saved } as unknown, version: 7 }
+  on('state.get', () => ({ value: held }))
+  on('state.set', (_, e) => {
+    held = { value: e.value, version: held.version + 1 }
+
+    return { value: { isSet: true, version: held.version } }
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  expect(calls.some(c => c.tool.endsWith('list_sessions'))).toBe(true)
+})
+
+/**
+ * Invariant: the controller launches the bar only when no bar has written its heartbeat
+ * in the last BAR_ALIVE_MS. Seen live on 2026-11-29: after a reload the mod launched a new
+ * bar every 5 s, each exiting at once because the bar from before the reload still ran.
+ * Red proof 2026-11-29: startWindow without the isBarAlive check fails the first test with
+ * one launch.
+ */
+test('a live bar is not launched again', async ($, on) => {
+  const { files, spawns } = engine(on, fixture())
+  files.set(`${BRIDGE}/bar.json`, JSON.stringify({ pid: 1, at: NOW - 1_000 }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  expect(spawns).toEqual([])
+})
+
+test('a bar with a stale heartbeat is launched', async ($, on) => {
+  const { files, spawns } = engine(on, fixture())
+  files.set(`${BRIDGE}/bar.json`, JSON.stringify({ pid: 1, at: NOW - 60_000 }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  expect(spawns.length).toBeGreaterThan(0)
+  expect(spawns[0]?.[1]).toContain('titlebar.pyw')
+})
+
+/**
+ * Invariant: the bar runs under pythonw on Windows and python3 on macOS.
+ * Red proof 2026-11-29: startWindow with the fixed 'pythonw' fallback fails the macOS case.
+ */
+test('the bar is launched with python3 on macOS', async ($, on) => {
+  system.os = undefined
+  try {
+    const { spawns } = engine(on, fixture())
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    expect(spawns[0]?.[0]).toBe('python3')
+  } finally {
+    system.os = 'Windows_NT'
+  }
+})
