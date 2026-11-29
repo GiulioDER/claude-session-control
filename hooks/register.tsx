@@ -246,16 +246,19 @@ async function findWorking($: Api): Promise<Working> {
   const me = await $.session.id()
   const activity = await readActivity($)
   const listed = new Set(rows.map(r => r.sessionId))
-  // The list stops at LIST_LIMIT rows and leaves out this session; with no group, the scan's
-  // records name every other unarchived session.
-  const isScannedOther = (id: string) => activity.known?.get(id)?.includes(me) === false
-  const inScope = (id: string) => listed.has(id) || (group === undefined && isScannedOther(id))
+  // The list stops at LIST_LIMIT rows and leaves out this session (the controller); with no
+  // group, the scan's records name every unarchived session, this one included.
+  const isMe = (a: ScannedSession) => a.cliIds.includes(me)
+  const self = [...(activity.known ?? [])].find(([, cliIds]) => cliIds.includes(me))?.[0] ?? activity.list.find(isMe)?.sessionId
+  const inScope = (id: string) => listed.has(id) || (group === undefined && (activity.known?.has(id) === true || id === self))
   const turns = new Set(rows.filter(r => r.isRunning === true).map(r => r.sessionId))
-  const others = activity.list.filter(a => !a.cliIds.includes(me) && inScope(a.sessionId))
-  const working = [...new Set([...turns, ...others.map(a => a.sessionId)])]
-  const background = others.filter(a => (Number(a.subagents) || 0) > 0 || (Number(a.tasks) || 0) > 0)
+  const scanned = activity.list.filter(a => inScope(a.sessionId))
+  // This session last: the others are reached before its own conversation is told to stop.
+  const ordered = [...scanned.filter(a => !isMe(a)), ...scanned.filter(isMe)]
+  const working = [...new Set([...turns, ...ordered.map(a => a.sessionId)])]
+  const background = scanned.filter(a => (Number(a.subagents) || 0) > 0 || (Number(a.tasks) || 0) > 0)
   const busy = new Set([...turns, ...background.map(a => a.sessionId)])
-  const subagents = others.reduce((n, a) => n + (Number(a.subagents) || 0), 0)
+  const subagents = scanned.reduce((n, a) => n + (Number(a.subagents) || 0), 0)
 
   return { ids: working, turns, busy, inScope, subagents, isScanned: activity.isFresh }
 }

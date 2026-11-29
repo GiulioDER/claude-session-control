@@ -292,19 +292,21 @@ const SELF = { sessionId: 'local_me', cliIds: ['cli-me'], subagents: 0, reasons:
 
 /**
  * Invariant: a session the app calls idle but whose subagents still run counts as working
- * and gets Pause; this session never does, and a stale scan adds nobody.
+ * and gets Pause; so does this session (the controller) while it works, last; a stale scan
+ * adds nobody.
  * Red proof 2026-11-29: findWorking without the activity merge (turns only) fails with
- * nothing paused; without the `!a.cliIds.includes(me)` filter local_me is paused too;
- * without the ACTIVITY_FRESH_MS check the stale test pauses local_c.
+ * nothing paused; without the ACTIVITY_FRESH_MS check the stale test pauses local_c.
+ * Against main at ef24f07 (the controller left out by design) it fails on
+ * `toEqual(['local_c', 'local_me'])` with ['local_c'].
  */
-test('a session busy only with subagents is paused, this session is not', async ($, on) => {
+test('a session busy only with subagents is paused, and so is this one', async ($, on) => {
   const sessions = fixture().map(s => ({ ...s, isRunning: false }))
   const { calls, files } = engine(on, sessions)
-  await asController($, files, { scannedAt: NOW, working: [BACKGROUND, SELF] })
+  await asController($, files, { scannedAt: NOW, working: [SELF, BACKGROUND] })
   const ui = await $.ui.mount(PANE)
 
   await ui.press({ key: 'pause' })
-  expect(sentTo(calls, 'send_message')).toEqual(['local_c'])
+  expect(sentTo(calls, 'send_message')).toEqual(['local_c', 'local_me'])
   expect((await ui.find({ type: 'Text', text: /subagents/ }))?.text).toBe('working, 2 subagents')
   await ui.unmount()
 })
@@ -645,12 +647,12 @@ test('a session past the listed page is paused and resumed alike', async ($, on)
 
 /**
  * Invariant: Resume never messages a stored session the scan no longer knows (archived or
- * deleted since), nor the controller's own session, however many sessions are open.
+ * deleted since), however many sessions are open, and does reach the controller's own.
  * Red proof 2026-11-29 against the pass-2 snapshot of register.tsx (the FA-1-1 repair):
- * fails on `toEqual(['local_1'])` with local_gone and local_me messaged too, because a
- * cut page put every stored id in scope (FA-2-1, FA-2-2).
+ * fails with local_gone messaged too, because a cut page put every stored id in scope
+ * (FA-2-1). Against main at ef24f07 it fails with ['local_1'], the controller left out.
  */
-test('Resume skips stored sessions that are gone or are this one', async ($, on) => {
+test('Resume skips stored sessions that are gone and reaches this one', async ($, on) => {
   const page = Array.from({ length: 55 }, (_, i) => ({ sessionId: `local_${i}`, title: String(i), isArchived: false, isRunning: false }))
   const { calls, files, store } = engine(on, page)
   store.set('paused', ['local_1', 'local_gone', 'local_me'])
@@ -660,7 +662,7 @@ test('Resume skips stored sessions that are gone or are this one', async ($, on)
 
   calls.length = 0
   await ui.press({ key: 'resume' })
-  expect(sentTo(calls, 'send_message')).toEqual(['local_1'])
+  expect(sentTo(calls, 'send_message')).toEqual(['local_1', 'local_me'])
   await ui.unmount()
 })
 
@@ -834,4 +836,23 @@ test('/session-control says when there is no home folder', async ($, on) => {
   } finally {
     system.home = 'C:/h'
   }
+})
+
+/**
+ * Invariant: Stop tells the controller's own session to stop its work too, after the others;
+ * it is not interrupted with stop_session (the list never shows it as in a turn).
+ * Red proof 2026-11-29 against main at ef24f07: fails on `toEqual(['local_a', 'local_c', 'local_me'])`
+ * with local_me missing, because the controller left itself out by design.
+ */
+test('Stop reaches this session too, last', async ($, on) => {
+  const sessions = fixture().map(s => ({ ...s, isRunning: s.sessionId === 'local_a' }))
+  const { calls, files } = engine(on, sessions)
+  await asController($, files, { scannedAt: NOW, working: [SELF, BACKGROUND] })
+  const ui = await $.ui.mount(PANE)
+
+  await ui.press({ key: 'stop' })
+  await ui.press({ key: 'stop' })
+  expect(sentTo(calls, 'stop_session')).toEqual(['local_a'])
+  expect(sentTo(calls, 'send_message')).toEqual(['local_a', 'local_c', 'local_me'])
+  await ui.unmount()
 })

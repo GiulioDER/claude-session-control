@@ -40,14 +40,14 @@ That is all. The first desktop session you open takes control and the bar appear
 
 ## How it works
 
-- **The mod** (`hooks/register.tsx`) runs in every session; the one holding a short lease is the controller and uses the app's own session tools to list, message and stop the others.
+- **The mod** (`hooks/register.tsx`) runs in every session; the one holding a short lease is the controller and uses the app's own session tools to list, message and stop every working session, its own last (its own turn is told to stop rather than interrupted).
 - **The bar** (`window/titlebar.pyw`) is a small window docked into the title bar; on Windows it takes the title bar's colour, so light and dark themes both fit (on macOS it follows the system light or dark setting); it follows the Claude window and closes when the app closes. `window/desktop.py` holds the Windows and macOS sides.
 - **The bridge** is a few files in `~/.claude/session-control/`: the mod writes `status.json` and `lease.json` (which session controls); the bar writes `command.json` when a key is pressed, `activity.json` (the scan), `bar.json` (its heartbeat) and `bar.log`, the place to look when the bar does not appear. `config.json` holds your options.
 - **The scanner** (`window/activity.py`) counts a session as working when its transcript, a running subagent or a background task wrote in the last 2 minutes (10 for a subagent that has not finished).
 
 ## Options
 
-- To limit the bar to one sidebar group, write `{"group": "Group name"}` to `~/.claude/session-control/config.json`. Remove the `"group"` key to control every session again.
+- To limit the bar to one sidebar group, write `{"group": "Group name"}` to `~/.claude/session-control/config.json`. Remove the `"group"` key to control every session again. With a group set, the controller's own session is left out, since the app's list never shows a session to itself.
 - If the bar sits in the wrong place, set `barRight` (pixels from the window's right edge) and `barTop` in the same file.
 - If the desktop app does not find the right Python, set `python` in the same file to its full path, for example `{"python": "/opt/homebrew/bin/python3"}`.
 
