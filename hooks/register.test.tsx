@@ -40,7 +40,7 @@ const BRIDGE = 'C:/h/.claude/session-control'
 // The engine hands fs hooks Windows paths with backslashes; the fixture keys them one way.
 const norm = (path: unknown) => String(path).replaceAll('\\', '/')
 
-const system: { os: string | undefined } = { os: 'Windows_NT' }
+const system: { os: string | undefined; home: string | undefined } = { os: 'Windows_NT', home: 'C:/h' }
 
 type Hold = { onSend: (files: Map<string, string>) => Promise<void> }
 
@@ -67,7 +67,7 @@ const commandReads = (n: number) =>
  * configSeq: the next reads of config.json answer these texts in turn, then the file itself.
  * holdSlowTicks: the 5 s timers (poll, lease) never fire after session start.
  */
-type Options = { configSeq?: string[]; holdSlowTicks?: boolean }
+type Options = { configSeq?: string[]; holdSlowTicks?: boolean; onSleep?: (files: Map<string, string>) => void }
 
 function engine(on: Parameters<Body>[1], sessions: Row[], failFor: string[] = [], hold?: Hold, options: Options = {}) {
   const configSeq = options.configSeq ?? []
@@ -107,7 +107,11 @@ function engine(on: Parameters<Body>[1], sessions: Row[], failFor: string[] = []
   })
   clock.now = NOW
   on('clock.now', () => ({ value: clock.now }))
-  on('clock.sleep', () => ({ value: undefined }))
+  on('clock.sleep', () => {
+    options.onSleep?.(files)
+
+    return { value: undefined }
+  })
   const held: (() => void)[] = []
   const timers = { isOver: false }
   on('clock.every', (_, e) => {
@@ -122,7 +126,7 @@ function engine(on: Parameters<Body>[1], sessions: Row[], failFor: string[] = []
     for (const release of held.splice(0)) release()
   }
   on('session.id', () => ({ value: 'cli-me' }))
-  on('env.get', (_, e) => ({ value: e.name === 'OS' ? system.os : 'C:/h' }))
+  on('env.get', (_, e) => ({ value: e.name === 'OS' ? system.os : system.home }))
   on('fs.exists', (_, e) => {
     if (norm(e.path).endsWith('/command.json')) {
       checks.count += 1
@@ -658,4 +662,176 @@ test('Resume skips stored sessions that are gone or are this one', async ($, on)
   await ui.press({ key: 'resume' })
   expect(sentTo(calls, 'send_message')).toEqual(['local_1'])
   await ui.unmount()
+})
+
+/**
+ * Invariant: Resume reaches a paused session that only wrote its handoff note, though the
+ * scan still counts its transcript as recent; only a turn, subagents or tasks keep it paused.
+ * Red proof 2026-11-29 against register.tsx at 549f1fb: fails on `toEqual(['local_c'])` with
+ * nobody messaged ("kept paused"), because doResume treated every scanned session as still
+ * working (BUG-007).
+ */
+test('Resume reaches a paused session whose only activity is its note', async ($, on) => {
+  const sessions = fixture().map(s => ({ ...s, isRunning: false }))
+  const { calls, files, store } = engine(on, sessions)
+  store.set('paused', ['local_c'])
+  const wrote = { sessionId: 'local_c', cliIds: ['cli-c'], subagents: 0, reasons: ['transcript'] }
+  await asController($, files, { scannedAt: NOW, working: [wrote] })
+  const ui = await $.ui.mount(PANE)
+
+  calls.length = 0
+  await ui.press({ key: 'resume' })
+  expect(sentTo(calls, 'send_message')).toEqual(['local_c'])
+  await ui.unmount()
+})
+
+/**
+ * Invariant: a config.json that parses but is not an object stops the controls; it never
+ * widens them to every session.
+ * Red proof 2026-11-29 against register.tsx at 549f1fb: fails on `toEqual([])` with local_a
+ * and local_b paused, because readScope read `.group` of a bare string as "no group" (DAT-005).
+ */
+test('a config.json that is not an object stops the controls', async ($, on) => {
+  const { calls, files } = engine(on, fixture())
+  files.set(`${BRIDGE}/config.json`, '"test"')
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount(PANE)
+
+  await ui.press({ key: 'pause' })
+  expect(sentTo(calls, 'send_message')).toEqual([])
+  await ui.unmount()
+})
+
+/**
+ * Invariant: a command.json that parses but is not an object is skipped like an unreadable one,
+ * and a later command still runs.
+ * Red proof 2026-11-29 against register.tsx at 549f1fb: the file fails with "a rejection
+ * nothing handled ... null is not an object", because checkCommand read `.id` of null outside
+ * its try (DAT-011). The harness reports it; the assertions alone pass on both.
+ */
+test('a command.json holding null is skipped', async ($, on) => {
+  const { calls, files, stopTimers } = engine(on, fixture(), [], undefined, { holdSlowTicks: true })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  files.set(`${BRIDGE}/command.json`, 'null')
+  await commandReads(3)
+  files.set(`${BRIDGE}/command.json`, JSON.stringify({ id: 'cmd-after-null', action: 'stop', at: NOW }))
+  await commandReads(3)
+  expect(sentTo(calls, 'stop_session')).toEqual(['local_a', 'local_b'])
+  files.delete(`${BRIDGE}/command.json`)
+  await commandChecks(5)
+  stopTimers()
+})
+
+/**
+ * Invariant: /session-control says whether this session took control; it does not claim it
+ * when another session's lease write won.
+ * Red proof 2026-11-29 against register.tsx at 549f1fb: fails on `not.toContain('now controls')`,
+ * because the command replied with fixed text whatever tryLead did (DOC-002).
+ */
+test('/session-control says when another session kept control', async ($, on) => {
+  const { files } = engine(on, fixture(), [], undefined, {
+    onSleep: f => f.set(`${BRIDGE}/lease.json`, JSON.stringify({ sessionId: 'cli-other', heartbeatAt: NOW })),
+  })
+  files.set(`${BRIDGE}/lease.json`, JSON.stringify({ sessionId: 'cli-other', heartbeatAt: NOW }))
+  const reply = await $.command.run({ command: 'session-control' })
+
+  expect(String((reply as { text?: string }).text)).not.toContain('now controls')
+})
+
+/**
+ * Invariant: the bar's interpreter can be named in config.json ("python"), for a Python the
+ * desktop app's PATH does not reach.
+ * Red proof 2026-11-29 against register.tsx at 549f1fb: fails on `toBe` with 'pythonw',
+ * because the only override was a plugin store key nothing writes (ENV-003).
+ */
+test('config.json names the interpreter for the bar', async ($, on) => {
+  const { files, spawns } = engine(on, fixture())
+  files.set(`${BRIDGE}/config.json`, JSON.stringify({ python: 'C:/Py311/pythonw.exe' }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  expect(spawns[0]?.[0]).toBe('C:/Py311/pythonw.exe')
+})
+
+/**
+ * Invariant: only a row whose isRunning is the boolean true counts as a turn to interrupt.
+ * Red proof 2026-11-29 against register.tsx at 549f1fb: fails on `toEqual(['local_b'])` with
+ * local_a stopped too, because a truthy string "false" passed `r.isRunning` (CODE-007).
+ */
+test('a row whose isRunning is not true is not interrupted', async ($, on) => {
+  const sessions = fixture().map(s => (s.sessionId === 'local_a' ? { ...s, isRunning: 'false' as unknown as boolean } : s))
+  const { calls } = engine(on, sessions)
+  const ui = await $.ui.mount(PANE)
+
+  await ui.press({ key: 'stop' })
+  await ui.press({ key: 'stop' })
+  expect(sentTo(calls, 'stop_session')).toEqual(['local_b'])
+  await ui.unmount()
+})
+
+/**
+ * Invariant: two presses that arrive together run one action, not two.
+ * Red proof 2026-11-29 against register.tsx at 549f1fb: fails on `toEqual(['local_a', 'local_b'])`
+ * with every session paused twice, because runAction checked busy and set it across awaits
+ * (STAKES-007).
+ */
+test('two presses at once pause each session once', async ($, on) => {
+  const { calls } = engine(on, fixture())
+  const ui = await $.ui.mount(PANE)
+
+  await Promise.all([ui.press({ key: 'pause' }), ui.press({ key: 'pause' })])
+  expect(sentTo(calls, 'send_message')).toEqual(['local_a', 'local_b'])
+  await ui.unmount()
+})
+
+/**
+ * Invariant: a bar command dropped as too old says so in the log, so the bar's press does
+ * not vanish as if it ran.
+ * Red proof 2026-11-29 against register.tsx at 549f1fb: fails on `toContain('ignored')`
+ * with no such line, because checkCommand returned silently on expiry (STAKES-008).
+ */
+test('a bar command too old to run is logged as ignored', async ($, on) => {
+  const { calls, files, stopTimers } = engine(on, fixture(), [], undefined, { holdSlowTicks: true })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount(PANE)
+
+  files.set(`${BRIDGE}/command.json`, JSON.stringify({ id: 'cmd-old', action: 'stop', at: NOW - 60_000 }))
+  await commandReads(3)
+  expect(sentTo(calls, 'stop_session')).toEqual([])
+  expect((await ui.find({ type: 'Text', text: /ignored/ }))?.text).toContain('ignored')
+  files.delete(`${BRIDGE}/command.json`)
+  await commandChecks(5)
+  stopTimers()
+  await ui.unmount()
+})
+
+/**
+ * Invariant: a bar that ends as soon as it starts is not relaunched on every poll.
+ * Red proof 2026-11-29 against register.tsx at 549f1fb: fails on `toBe(1)` with a launch per
+ * poll, because startWindow retried at once after a start that ended (BUG-015).
+ */
+test('a bar that ends at once is not relaunched every poll', async ($, on) => {
+  const { spawns } = engine(on, fixture())
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await commandChecks(10)
+
+  expect(spawns.length).toBe(1)
+})
+
+/**
+ * Invariant: with no home folder (USERPROFILE and HOME unset) /session-control says so,
+ * instead of blaming another session.
+ * Red proof 2026-11-29 against the first DOC-002 fix: fails on `toContain('USERPROFILE')`
+ * with "Another session wrote the lease at the same moment", because tryLead's false meant
+ * both cases.
+ */
+test('/session-control says when there is no home folder', async ($, on) => {
+  engine(on, fixture())
+  system.home = undefined
+  try {
+    const reply = await $.command.run({ command: 'session-control' })
+    expect(String((reply as { text?: string }).text)).toContain('USERPROFILE')
+  } finally {
+    system.home = 'C:/h'
+  }
 })

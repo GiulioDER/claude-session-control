@@ -35,6 +35,10 @@ BAR_HEIGHT = 32
 MIN_LEFT_GAP = 560
 OFFLINE_SECONDS = 15.0
 TICK_MS = 300
+CONFIRM_SECONDS = 10.0
+HEARTBEAT_SECONDS = 1.0
+# The mod drops a command older than this (COMMAND_TTL_MS in hooks/register.tsx).
+COMMAND_TTL_SECONDS = 15.0
 SCAN_SECONDS = 3.0
 EXIT_AFTER_SECONDS = 15.0
 LOG_LIMIT_BYTES = 200_000
@@ -195,12 +199,9 @@ def dot_image(color: str, scale: int, bg: str) -> tk.PhotoImage:
 class Key:
     """A piano key from an old portable cassette player, drawn smooth at any scale."""
 
-    def __init__(self, key: str, name: str, symbol: str, finish, hover, x: int, scale: int) -> None:
+    def __init__(self, key: str, symbol: str, x: int, scale: int) -> None:
         self.key = key
-        self.name = name
         self.symbol = symbol
-        self.finish = finish
-        self.hover = hover
         self.scale = scale
         self.x = x * scale
         self.is_hover = False
@@ -208,7 +209,7 @@ class Key:
         self.images: dict[tuple, tk.PhotoImage] = {}
 
     def colors(self) -> tuple[str, str, str, str]:
-        return self.hover if self.is_hover else self.finish
+        return GRAPHITE_HOVER if self.is_hover else GRAPHITE
 
     def draw(self, canvas: tk.Canvas, bg: str) -> None:
         colors, sunk = self.colors(), self.is_down
@@ -263,6 +264,9 @@ class Bar:
         self.confirm_window: tk.Toplevel | None = None
         self.sent: str | None = None
         self.sent_action = ""
+        self.sent_at = 0.0
+        self.beat_at = 0.0
+        self.confirm_timer: str | None = None
         self.pressed: Key | None = None
         self.log_window: tk.Toplevel | None = None
         self.missing_since: float | None = None
@@ -270,9 +274,9 @@ class Bar:
         self.dots: dict[str, tk.PhotoImage] = {}
         step = KEY_WIDTH + KEY_GAP
         self.pills = {
-            "resume": Key("resume", "Resume", "play", GRAPHITE, GRAPHITE_HOVER, KEYS_LEFT, scale),
-            "pause": Key("pause", "Pause", "pause", GRAPHITE, GRAPHITE_HOVER, KEYS_LEFT + step, scale),
-            "stop": Key("stop", "Stop", "stop", GRAPHITE, GRAPHITE_HOVER, KEYS_LEFT + 2 * step, scale),
+            "resume": Key("resume", "play", KEYS_LEFT, scale),
+            "pause": Key("pause", "pause", KEYS_LEFT + step, scale),
+            "stop": Key("stop", "stop", KEYS_LEFT + 2 * step, scale),
         }
 
     def pill_at(self, x: int) -> Key | None:
@@ -309,9 +313,17 @@ class Bar:
         else:
             self.send(action)
 
+    def is_waiting(self) -> bool:
+        """The last press is still unread by the controller, and young enough for it to run."""
+        unread = self.sent is not None and (self.status or {}).get("lastCommand") != self.sent
+        return unread and time.time() - self.sent_at < COMMAND_TTL_SECONDS
+
     def send(self, action: str) -> None:
+        if action != "stop" and self.is_waiting():
+            return
         self.sent = write_command(self.folder, action)
         self.sent_action = action
+        self.sent_at = time.time()
         self.redraw()
 
     def open_confirm(self) -> None:
@@ -345,10 +357,13 @@ class Bar:
             self.desktop.attach(top, self.owner)
         top.focus_force()
         self.confirm_window = top
-        self.root.after(10_000, self.cancel_stop)
+        self.confirm_timer = self.root.after(int(CONFIRM_SECONDS * 1000), self.cancel_stop)
         self.redraw()
 
     def close_confirm(self) -> None:
+        if self.confirm_timer is not None:
+            self.root.after_cancel(self.confirm_timer)
+            self.confirm_timer = None
         if self.confirm_window is not None:
             self.confirm_window.destroy()
             self.confirm_window = None
@@ -371,6 +386,8 @@ class Bar:
         self.root.configure(bg=color)
         self.canvas.configure(bg=color)
         self.dots.clear()
+        for pill in self.pills.values():
+            pill.images.clear()
         self.redraw()
 
     def sample_background(self) -> None:
@@ -481,7 +498,9 @@ class Bar:
                 self.root.after(TICK_MS, self.follow)
 
     def track(self) -> None:
-        write_json(self.folder / "bar.json", {"pid": os.getpid(), "at": int(time.time() * 1000)})
+        if time.time() - self.beat_at >= HEARTBEAT_SECONDS:
+            self.beat_at = time.time()
+            write_json(self.folder / "bar.json", {"pid": os.getpid(), "at": int(self.beat_at * 1000)})
         alive = self.owner is not None and self.desktop.is_alive(self.owner)
         owner = self.owner if alive else self.desktop.find_claude()
         if owner is None:

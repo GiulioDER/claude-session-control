@@ -41,14 +41,15 @@ That is all. The first desktop session you open takes control and the bar appear
 ## How it works
 
 - **The mod** (`hooks/register.tsx`) runs in every session; the one holding a short lease is the controller and uses the app's own session tools to list, message and stop the others.
-- **The bar** (`window/titlebar.pyw`) is a small window docked into the title bar; it takes the title bar's colour, so light and dark themes both fit, follows the Claude window and closes when the app closes. `window/desktop.py` holds the Windows and macOS sides.
-- **The bridge** is a few files in `~/.claude/session-control/`: the mod writes `status.json`, the bar writes `command.json` when a key is pressed.
+- **The bar** (`window/titlebar.pyw`) is a small window docked into the title bar; on Windows it takes the title bar's colour, so light and dark themes both fit (on macOS it follows the system light or dark setting); it follows the Claude window and closes when the app closes. `window/desktop.py` holds the Windows and macOS sides.
+- **The bridge** is a few files in `~/.claude/session-control/`: the mod writes `status.json` and `lease.json` (which session controls); the bar writes `command.json` when a key is pressed, `activity.json` (the scan), `bar.json` (its heartbeat) and `bar.log`, the place to look when the bar does not appear. `config.json` holds your options.
 - **The scanner** (`window/activity.py`) counts a session as working when its transcript, a running subagent or a background task wrote in the last 2 minutes (10 for a subagent that has not finished).
 
 ## Options
 
-- To limit the bar to one sidebar group, write `{"group": "Group name"}` to `~/.claude/session-control/config.json`. Delete the file to control every session again.
+- To limit the bar to one sidebar group, write `{"group": "Group name"}` to `~/.claude/session-control/config.json`. Remove the `"group"` key to control every session again.
 - If the bar sits in the wrong place, set `barRight` (pixels from the window's right edge) and `barTop` in the same file.
+- If the desktop app does not find the right Python, set `python` in the same file to its full path, for example `{"python": "/opt/homebrew/bin/python3"}`.
 
 ## Requirements
 
@@ -59,9 +60,9 @@ That is all. The first desktop session you open takes control and the bar appear
 ## Limits
 
 - The bar appears with the first session you open after the app starts, not with the app itself: a plugin runs only inside a session.
-- A session counts as working until 2 minutes after its last activity, so the count drops to 0 with that delay.
+- A session counts as working until 2 minutes after its last activity (10 while a subagent has not reported that it finished), so the count drops to 0 with that delay.
 - The bar hides while the Claude window is too narrow to hold it clear of the window's own buttons; a smaller `barRight` makes room.
-- The scanner reads the app's internal files. An app update that changes their layout makes it count only sessions in a turn; it never invents one.
+- The scanner reads the app's internal files. An app update that changes their layout makes it count only sessions in a turn, except that a subagent whose finished marker moves keeps counting for up to 10 minutes.
 
 ## Tests
 
@@ -71,6 +72,8 @@ python window/test_activity.py
 python window/test_titlebar.py
 python window/test_desktop.py
 ```
+
+`tsconfig.json` extends `.claude-plugin/types/tsconfig.json`, which the engine writes when it loads the mod; in a fresh clone, editors and `tsc` resolve the types only after that.
 
 ## License
 

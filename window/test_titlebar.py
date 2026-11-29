@@ -26,6 +26,7 @@ import importlib.machinery
 import importlib.util
 import io
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -226,6 +227,58 @@ class BarTest(unittest.TestCase):
         finally:
             desk.find_claude, desk.is_alive, desk.is_hidden, desk.bounds, desk.attach, desk.background = saved
 
+    def test_key_images_are_kept_for_the_current_background_only(self) -> None:
+        """Invariant: a background change drops the key images drawn for the old background.
+
+        Red proof 2026-11-29 against titlebar.pyw at 549f1fb: fails on `assertLessEqual` with
+        an image per background ever seen, because apply_background cleared the dots but not
+        the keys' images (PERF-003).
+        """
+        for color in ("#101010", "#202020", "#303030", "#404040"):
+            self.bar.apply_background(color)
+            self.bar.root.update()
+        images = self.bar.pills["pause"].images
+        self.assertLessEqual(len(images), 2)
+        self.assertTrue(all(state[2] == "#404040" for state in images))
+
+    def test_an_old_confirm_timer_leaves_a_new_confirm_open(self) -> None:
+        """Invariant: only the open Stop confirmation's own timer may close it.
+
+        Red proof 2026-11-29 against titlebar.pyw at 549f1fb: fails on `assertEqual` with 2
+        cancel timers pending, because open_confirm never cancelled the 10 s timer of an
+        earlier, closed confirmation (STAKES-010).
+        """
+        self.click("stop")
+        self.bar.cancel_stop()
+        self.click("stop")
+        pending = [i for i in self.bar.root.tk.splitlist(self.bar.root.tk.call("after", "info"))
+                   if "cancel_stop" in str(self.bar.root.tk.call("after", "info", i)[0])]
+        self.assertEqual(len(pending), 1)
+        self.bar.cancel_stop()
+
+    def test_a_press_waits_for_the_previous_one(self) -> None:
+        """Invariant: a press is not overwritten by the next one before the controller has taken it.
+
+        Red proof 2026-11-29 against titlebar.pyw at 549f1fb: fails on `assertEqual` with
+        "resume" in command.json, because send() replaced a pause the controller had not yet
+        read (STAKES-009).
+        """
+        self.click("pause")
+        self.click("resume")
+        self.assertEqual(self.command(), "pause")
+        self.assertEqual(self.bar.headline()[1], "pause sent…")
+
+    def test_a_confirmed_stop_replaces_a_waiting_press(self) -> None:
+        """Invariant: Stop, once confirmed, is never held back by a press still waiting.
+
+        Red proof 2026-11-29 against the first STAKES-009 fix: fails on `assertEqual` with
+        "pause", because send() refused every press while an earlier one was unread.
+        """
+        self.click("pause")
+        self.click("stop")
+        self.bar.confirm_stop()
+        self.assertEqual(self.command(), "stop")
+
     def test_heartbeat_is_written_each_tick(self) -> None:
         """Invariant: the bar tells the mod it is alive, so the mod does not launch a second one."""
         self.bar.follow()
@@ -268,6 +321,29 @@ class ReplaceWhileReadTest(unittest.TestCase):
             finally:
                 kernel32.CloseHandle(handle)
             self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"at": 1})
+
+
+class TimingTest(unittest.TestCase):
+    def test_the_bar_and_the_mod_agree_on_their_timings(self) -> None:
+        """Invariant: the bar's timings fit inside the windows the mod allows them (and back).
+
+        The two sides are separate languages and nothing else ties the numbers together.
+        Red proof 2026-11-29 by mutation of titlebar.pyw: COMMAND_TTL_SECONDS = 20.0 fails on
+        the first `assertEqual`, and HEARTBEAT_SECONDS = 6.0 fails on the `assertLess` for
+        BAR_ALIVE_MS (CODE-002).
+        """
+        mod = (HERE.parent / "hooks" / "register.tsx").read_text(encoding="utf-8")
+
+        def ms(name: str) -> int:
+            match = re.search(rf"^const {name} = (\d+)$", mod, re.MULTILINE)
+            self.assertIsNotNone(match, name)
+            return int(match.group(1))
+
+        self.assertEqual(titlebar.COMMAND_TTL_SECONDS * 1000, ms("COMMAND_TTL_MS"))
+        self.assertLess(titlebar.HEARTBEAT_SECONDS * 1000, ms("BAR_ALIVE_MS"))
+        self.assertLess(titlebar.TICK_MS, ms("BAR_ALIVE_MS"))
+        self.assertLess(titlebar.SCAN_SECONDS * 1000, ms("ACTIVITY_FRESH_MS"))
+        self.assertGreater(titlebar.OFFLINE_SECONDS * 1000, ms("POLL_MS"))
 
 
 class StatusTest(unittest.TestCase):
