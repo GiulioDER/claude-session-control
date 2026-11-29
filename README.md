@@ -9,7 +9,7 @@ Your mom has called you for dinner?<br>
 Your toddler is riding a bull in the yard?<br>
 Your cat has decided to show the pit-bull neighbour who's castrated?
 
-Use **SessionControl**, the app that makes you do the thing you don't want to do in real life, and resume when everything else is sorted.
+Use **SessionControl**. Life calls, you press pause. Life settles, you press play.
 
 - **▶ Resume** restarts every paused session from its handoff note, and the sessions that were working when the app crashed.
 - **❚❚ Pause** tells every working session to finish its current step, write a handoff note to `~/.claude/handoff/`, and wait.
