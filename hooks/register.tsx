@@ -62,7 +62,7 @@ type Outcome = { done: string[]; failed: string[] }
 
 type Activity = { sessionId: string; cliIds: string[]; subagents: number; reasons: string[] }
 
-type Working = { ids: string[]; turns: Set<string>; subagents: number; isScanned: boolean }
+type Working = { ids: string[]; turns: Set<string>; inScope: (id: string) => boolean; subagents: number; isScanned: boolean }
 
 const timers: { ticker?: Timer; commands?: Timer; disarm?: Timer; lease?: Timer } = {}
 const lastAction: { startedAt?: number; endedAt?: number } = {}
@@ -161,8 +161,7 @@ async function readScope($: Api): Promise<string | undefined> {
   return group
 }
 
-async function listSessions($: Api): Promise<SessionRow[]> {
-  const group = await readScope($)
+async function listSessions($: Api, group: string | undefined): Promise<SessionRow[]> {
   const out = await $.tool.call(
     group === undefined ? { tool: LIST, limit: LIST_LIMIT } : { tool: LIST, limit: LIST_LIMIT, group },
   )
@@ -189,32 +188,42 @@ async function stopOrThrow($: Api, sessionId: string): Promise<void> {
   if (out.isError === true) throw new Error(out.text ?? 'stop_session failed')
 }
 
-async function readActivity($: Api): Promise<{ list: Activity[]; isFresh: boolean }> {
+type Scanned = { list: Activity[]; isFresh: boolean; known?: Map<string, string[]> }
+
+/** `known`: every unarchived session the scan read, with its transcript ids; only from a fresh scan. */
+async function readActivity($: Api): Promise<Scanned> {
   if (bridge.dir === undefined) return { list: [], isFresh: false }
   try {
     const raw = JSON.parse(String(await $.fs.read(`${bridge.dir}/activity.json`)))
     const isFresh = (await $.clock.now()) - Number(raw.scannedAt ?? 0) <= ACTIVITY_FRESH_MS
-    const list: Activity[] = Array.isArray(raw.working)
-      ? raw.working.filter((a: Activity) => typeof a?.sessionId === 'string' && Array.isArray(a.cliIds))
-      : []
+    const isEntry = (a: Activity) => typeof a?.sessionId === 'string' && Array.isArray(a.cliIds)
+    const list: Activity[] = Array.isArray(raw.working) ? raw.working.filter(isEntry) : []
+    const known = isFresh && Array.isArray(raw.sessions)
+      ? new Map<string, string[]>(raw.sessions.filter(isEntry).map((a: Activity) => [a.sessionId, a.cliIds]))
+      : undefined
 
-    return { list: isFresh ? list : [], isFresh }
+    return { list: isFresh ? list : [], isFresh, known }
   } catch {
     return { list: [], isFresh: false }
   }
 }
 
 async function findWorking($: Api): Promise<Working> {
-  const rows = await listSessions($)
+  const group = await readScope($)
+  const rows = await listSessions($, group)
   const me = await $.session.id()
   const activity = await readActivity($)
+  const listed = new Set(rows.map(r => r.sessionId))
+  // The list stops at LIST_LIMIT rows and leaves out this session; with no group, the scan's
+  // records name every other unarchived session.
+  const isScannedOther = (id: string) => activity.known?.get(id)?.includes(me) === false
+  const inScope = (id: string) => listed.has(id) || (group === undefined && isScannedOther(id))
   const turns = new Set(rows.filter(r => r.isRunning).map(r => r.sessionId))
-  const scoped = (await readScope($)) === undefined ? undefined : new Set(rows.map(r => r.sessionId))
-  const others = activity.list.filter(a => !a.cliIds.includes(me) && (scoped === undefined || scoped.has(a.sessionId)))
+  const others = activity.list.filter(a => !a.cliIds.includes(me) && inScope(a.sessionId))
   const ids = [...new Set([...turns, ...others.map(a => a.sessionId)])]
   const subagents = others.reduce((n, a) => n + (Number(a.subagents) || 0), 0)
 
-  return { ids, turns, subagents, isScanned: activity.isFresh }
+  return { ids, turns, inScope, subagents, isScanned: activity.isFresh }
 }
 
 async function resumeTargets($: Api): Promise<Set<string>> {
@@ -222,14 +231,14 @@ async function resumeTargets($: Api): Promise<Set<string>> {
 }
 
 async function poll($: Api): Promise<void> {
+  const now = await $.clock.now()
+  await $.store.set(KEY_HEARTBEAT, now)
   try {
     const working = await findWorking($)
     const running = working.ids
-    const now = await $.clock.now()
     await $.store.set(KEY_LAST_RUNNING, running)
-    await $.store.set(KEY_HEARTBEAT, now)
     const live = new Set(running)
-    const pending = [...(await resumeTargets($))].filter(id => !live.has(id)).length
+    const pending = [...(await resumeTargets($))].filter(id => working.inScope(id) && !live.has(id)).length
     const before = await read($, view)
     await update($, view, v => ({
       ...v,
@@ -275,8 +284,9 @@ async function doPause($: Api): Promise<string> {
 }
 
 async function doResume($: Api): Promise<string> {
-  const running = new Set((await findWorking($)).ids)
-  const all = [...(await resumeTargets($))]
+  const working = await findWorking($)
+  const running = new Set(working.ids)
+  const all = [...(await resumeTargets($))].filter(id => working.inScope(id))
   const outcome = await eachSession($, all.filter(id => !running.has(id)), 'resume')
   const resumed = new Set(outcome.done)
   await $.store.set(KEY_PAUSED, ids(await $.store.get(KEY_PAUSED)).filter(id => !resumed.has(id)))
@@ -340,6 +350,7 @@ async function checkCommand($: Api): Promise<void> {
   } catch {
     return
   }
+  if ((await readLease($))?.sessionId !== (await $.session.id())) return
   const id = typeof command.id === 'string' ? command.id : ''
   if (id === '' || id === (await $.store.get(KEY_LAST_COMMAND))) return
   if ((await read($, view)).busy !== null) return

@@ -270,8 +270,9 @@ def choose_desktop():
 def config_number(folder: Path, key: str, default: int) -> int:
     """A placement override from config.json (barRight, barTop), for title bars this does not know."""
     try:
-        value = json.loads((folder / "config.json").read_text(encoding="utf-8")).get(key)
+        config = json.loads((folder / "config.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return default
+    value = config.get(key) if isinstance(config, dict) else None
     return int(value) if isinstance(value, (int, float)) else default
 

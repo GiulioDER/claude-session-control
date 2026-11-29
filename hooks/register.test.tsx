@@ -49,13 +49,28 @@ const reads: { count: number; waiters: { at: number; done: () => void }[] } = { 
 /** The engine clock each test starts at NOW; a test may move it on. */
 const clock = { now: NOW }
 
+const checks: { count: number; waiters: { at: number; done: () => void }[] } = { count: 0, waiters: [] }
+
+/** Resolves once the mod has looked for command.json `n` more times, file or no file. */
+const commandChecks = (n: number) =>
+  new Promise<void>(done => {
+    checks.waiters.push({ at: checks.count + n, done })
+  })
+
 /** Resolves once the mod has read command.json `n` more times (its 1 s command timer). */
 const commandReads = (n: number) =>
   new Promise<void>(done => {
     reads.waiters.push({ at: reads.count + n, done })
   })
 
-function engine(on: Parameters<Body>[1], sessions: Row[], failFor: string[] = [], hold?: Hold) {
+/**
+ * configSeq: the next reads of config.json answer these texts in turn, then the file itself.
+ * holdSlowTicks: the 5 s timers (poll, lease) never fire after session start.
+ */
+type Options = { configSeq?: string[]; holdSlowTicks?: boolean }
+
+function engine(on: Parameters<Body>[1], sessions: Row[], failFor: string[] = [], hold?: Hold, options: Options = {}) {
+  const configSeq = options.configSeq ?? []
   const calls: Call[] = []
   const store = new Map<string, unknown>()
   const files = new Map<string, string>()
@@ -93,16 +108,37 @@ function engine(on: Parameters<Body>[1], sessions: Row[], failFor: string[] = []
   clock.now = NOW
   on('clock.now', () => ({ value: clock.now }))
   on('clock.sleep', () => ({ value: undefined }))
-  on('clock.every', () => ({ value: undefined }))
+  const held: (() => void)[] = []
+  const timers = { isOver: false }
+  on('clock.every', (_, e) => {
+    if (timers.isOver) return { deny: 'test over' }
+    if (options.holdSlowTicks !== true || (e as { ms: number }).ms !== 5000) return { value: undefined }
+
+    return new Promise<{ deny: string }>(done => held.push(() => done({ deny: 'test over' })))
+  })
+  /** Ends every interval: held ones and the next period of the others are refused. */
+  const stopTimers = () => {
+    timers.isOver = true
+    for (const release of held.splice(0)) release()
+  }
   on('session.id', () => ({ value: 'cli-me' }))
   on('env.get', (_, e) => ({ value: e.name === 'OS' ? system.os : 'C:/h' }))
-  on('fs.exists', (_, e) => ({ value: files.has(norm(e.path)) }))
+  on('fs.exists', (_, e) => {
+    if (norm(e.path).endsWith('/command.json')) {
+      checks.count += 1
+      for (const w of checks.waiters.filter(w => checks.count >= w.at)) w.done()
+      checks.waiters = checks.waiters.filter(w => checks.count < w.at)
+    }
+
+    return { value: files.has(norm(e.path)) }
+  })
   on('fs.read', (_, e) => {
     if (norm(e.path).endsWith('/command.json')) {
       reads.count += 1
       for (const w of reads.waiters.filter(w => reads.count >= w.at)) w.done()
       reads.waiters = reads.waiters.filter(w => reads.count < w.at)
     }
+    if (norm(e.path).endsWith('/config.json') && configSeq.length > 0) return { value: configSeq.shift() }
     const text = files.get(norm(e.path))
     if (text === undefined) throw new Error('missing')
 
@@ -123,7 +159,7 @@ function engine(on: Parameters<Body>[1], sessions: Row[], failFor: string[] = []
     return { value: { code: 0, signal: null } }
   })
 
-  return { calls, store, files, spawns }
+  return { calls, store, files, spawns, stopTimers }
 }
 
 const sentTo = (calls: Call[], tool: string) => calls.filter(c => c.tool.endsWith(tool)).map(c => c.session_id)
@@ -236,7 +272,11 @@ test('the count shows sessions that are working, archived ones left out', async 
   await ui.unmount()
 })
 
-type Scan = { scannedAt: number; working: { sessionId: string; cliIds: string[]; subagents: number; reasons: string[] }[] }
+type Scan = {
+  scannedAt: number
+  working: { sessionId: string; cliIds: string[]; subagents: number; reasons: string[] }[]
+  sessions?: { sessionId: string; cliIds: string[] }[]
+}
 
 async function asController($: Parameters<Body>[0], files: Map<string, string>, scan: Scan) {
   files.set(`${BRIDGE}/activity.json`, JSON.stringify(scan))
@@ -492,4 +532,130 @@ test('the bar is launched with python3 on macOS', async ($, on) => {
   } finally {
     system.os = 'Windows_NT'
   }
+})
+
+/**
+ * Invariant: one Pause decides its scope from one read of config.json, so a file rewritten
+ * mid-decision cannot list one group and then act on every session.
+ * Red proof 2026-11-29 against the pre-fix register.tsx (snapshot of f748774): fails on
+ * `toEqual(['local_b'])` with local_c paused too, because findWorking read the scope twice
+ * (CODE-011).
+ */
+test('one read of config.json decides the scope of a Pause', async ($, on) => {
+  const sessions = fixture().map(s => ({ ...s, isRunning: s.sessionId === 'local_b', group: s.sessionId === 'local_b' ? 'test' : undefined }))
+  const configSeq: string[] = []
+  const { calls, files, stopTimers } = engine(on, sessions, [], undefined, { configSeq, holdSlowTicks: true })
+  files.set(`${BRIDGE}/config.json`, JSON.stringify({ group: 'test' }))
+  await asController($, files, { scannedAt: NOW, working: [BACKGROUND] })
+  const ui = await $.ui.mount(PANE)
+
+  configSeq.push(JSON.stringify({ group: 'test' }), '{}')
+  await ui.press({ key: 'pause' })
+  expect(sentTo(calls, 'send_message')).toEqual(['local_b'])
+  stopTimers()
+  await ui.unmount()
+})
+
+/**
+ * Invariant: Resume messages only paused sessions that are still listed (not archived, in
+ * the configured group); the others stay stored, untouched.
+ * Red proof 2026-11-29 against the pre-fix register.tsx (snapshot of f748774): fails on
+ * `toEqual(['local_b'])` with local_a and local_d messaged too, because doResume sent to
+ * every stored id (STAKES-001).
+ */
+test('Resume reaches only paused sessions still listed in scope', async ($, on) => {
+  const sessions = fixture().map(s => ({ ...s, isRunning: false, group: s.sessionId === 'local_b' ? 'test' : undefined }))
+  const { calls, files, store } = engine(on, sessions)
+  files.set(`${BRIDGE}/config.json`, JSON.stringify({ group: 'test' }))
+  store.set('paused', ['local_a', 'local_b', 'local_d'])
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount(PANE)
+
+  calls.length = 0
+  await ui.press({ key: 'resume' })
+  expect(sentTo(calls, 'send_message')).toEqual(['local_b'])
+  expect(store.get('paused')).toEqual(['local_a', 'local_d'])
+  await ui.unmount()
+})
+
+/**
+ * Invariant: the heartbeat says the controller is alive even while its polls fail, so a
+ * later takeover does not read a poll outage as a crash and queue sessions for Resume.
+ * Red proof 2026-11-29 against the pre-fix register.tsx (snapshot of f748774): fails on
+ * `toBe(NOW)` with the old heartbeat kept, because poll stored it only after findWorking
+ * succeeded (STAKES-003).
+ */
+test('a controller whose polls fail still records that it is alive', async ($, on) => {
+  const { files, store } = engine(on, fixture())
+  files.set(`${BRIDGE}/config.json`, '{"group": "test",}')
+  files.set(`${BRIDGE}/lease.json`, JSON.stringify({ sessionId: 'cli-me', heartbeatAt: NOW - 1_000 }))
+  store.set('heartbeat', NOW - 120_000)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  expect(store.get('heartbeat')).toBe(NOW)
+})
+
+/**
+ * Invariant: a bar command is carried out only by the session that holds the lease now,
+ * not by a controller that lost it and has not yet seen that on its 5 s lease tick.
+ * Red proof 2026-11-29 against the pre-fix register.tsx (snapshot of f748774): fails on
+ * `toEqual([])` with local_a and local_b stopped, because checkCommand never checked the
+ * lease (STAKES-004).
+ */
+test('a controller that lost the lease does not act on the bar', async ($, on) => {
+  const { calls, files, stopTimers } = engine(on, fixture(), [], undefined, { holdSlowTicks: true })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  files.set(`${BRIDGE}/lease.json`, JSON.stringify({ sessionId: 'cli-other', heartbeatAt: NOW }))
+  files.set(`${BRIDGE}/command.json`, JSON.stringify({ id: 'cmd-lost', action: 'stop', at: NOW }))
+  await commandReads(3)
+  expect(sentTo(calls, 'stop_session')).toEqual([])
+  files.delete(`${BRIDGE}/command.json`)
+  await commandChecks(5)
+  stopTimers()
+})
+
+/**
+ * Invariant: with no group set, a session the list may have cut off but the scan knows is
+ * in scope: Pause reaches it through the scan and Resume reaches it again.
+ * Red proof 2026-11-29 against the pass-1 snapshot of register.tsx (FIX-101 as first
+ * written): fails on the second `toEqual(['local_z'])` with Resume messaging nobody,
+ * because Resume kept only ids on the 50-row page (FA-1-1).
+ */
+test('a session past the listed page is paused and resumed alike', async ($, on) => {
+  const page = Array.from({ length: 55 }, (_, i) => ({ sessionId: `local_${i}`, title: String(i), isArchived: false, isRunning: false }))
+  const { calls, files } = engine(on, page)
+  const busy = { sessionId: 'local_z', cliIds: ['cli-z'], subagents: 1, reasons: ['1 subagents'] }
+  const sessions = [{ sessionId: 'local_z', cliIds: ['cli-z'] }]
+  await asController($, files, { scannedAt: NOW, working: [busy], sessions })
+  const ui = await $.ui.mount(PANE)
+
+  await ui.press({ key: 'pause' })
+  expect(sentTo(calls, 'send_message')).toEqual(['local_z'])
+  files.set(`${BRIDGE}/activity.json`, JSON.stringify({ scannedAt: NOW, working: [], sessions }))
+  calls.length = 0
+  await ui.press({ key: 'resume' })
+  expect(sentTo(calls, 'send_message')).toEqual(['local_z'])
+  await ui.unmount()
+})
+
+/**
+ * Invariant: Resume never messages a stored session the scan no longer knows (archived or
+ * deleted since), nor the controller's own session, however many sessions are open.
+ * Red proof 2026-11-29 against the pass-2 snapshot of register.tsx (the FA-1-1 repair):
+ * fails on `toEqual(['local_1'])` with local_gone and local_me messaged too, because a
+ * cut page put every stored id in scope (FA-2-1, FA-2-2).
+ */
+test('Resume skips stored sessions that are gone or are this one', async ($, on) => {
+  const page = Array.from({ length: 55 }, (_, i) => ({ sessionId: `local_${i}`, title: String(i), isArchived: false, isRunning: false }))
+  const { calls, files, store } = engine(on, page)
+  store.set('paused', ['local_1', 'local_gone', 'local_me'])
+  const sessions = [{ sessionId: 'local_1', cliIds: ['cli-1'] }, { sessionId: 'local_me', cliIds: ['cli-me'] }]
+  await asController($, files, { scannedAt: NOW, working: [], sessions })
+  const ui = await $.ui.mount(PANE)
+
+  calls.length = 0
+  await ui.press({ key: 'resume' })
+  expect(sentTo(calls, 'send_message')).toEqual(['local_1'])
+  await ui.unmount()
 })

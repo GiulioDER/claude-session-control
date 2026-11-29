@@ -41,9 +41,10 @@ LOG_LIMIT_BYTES = 200_000
 
 def read_status(path: Path) -> dict | None:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        status = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+    return status if isinstance(status, dict) else None
 
 
 def lifecycle(folder: Path, event: str) -> None:
@@ -324,8 +325,9 @@ class Bar:
         inner = tk.Frame(top, bg=self.bg, padx=14, pady=10)
         inner.pack(padx=1, pady=1)
         working = int((self.status or {}).get("working", 0))
-        tk.Label(inner, text=f"Stop {working} working session{'s' if working != 1 else ''}?",
-                 bg=self.bg, fg=text, font=self.font).pack(anchor="w")
+        question = (f"Stop {working} working session{'s' if working != 1 else ''}?" if self.is_online()
+                    else "Stop every working session? The controller is offline.")
+        tk.Label(inner, text=question, bg=self.bg, fg=text, font=self.font).pack(anchor="w")
         row = tk.Frame(inner, bg=self.bg)
         row.pack(anchor="e", pady=(10, 0))
         cancel = tk.Label(row, text="Cancel", bg=self.bg, fg=self.muted, font=self.font, padx=10, pady=3, cursor="hand2")
@@ -424,13 +426,16 @@ class Bar:
         for pill in self.pills.values():
             pill.draw(c, self.bg)
 
-    def place(self) -> None:
-        if self.owner is None:
-            return
-        bounds = self.desktop.bounds(self.owner)
-        right = bounds.right - config_number(self.folder, "barRight", self.desktop.right_gap)
-        left = max(bounds.left + MIN_LEFT_GAP, right - BAR_WIDTH)
-        top = bounds.top + config_number(self.folder, "barTop", self.desktop.top_offset)
+    def slot(self, owner) -> tuple[int, int] | None:
+        """Where the bar goes in the owner's title bar, None when it would cover the window's buttons."""
+        bounds = self.desktop.bounds(owner)
+        left = bounds.right - config_number(self.folder, "barRight", self.desktop.right_gap) - BAR_WIDTH
+        if left < bounds.left + MIN_LEFT_GAP:
+            return None
+        return left, bounds.top + config_number(self.folder, "barTop", self.desktop.top_offset)
+
+    def place(self, slot: tuple[int, int]) -> None:
+        left, top = slot
         geometry = f"{BAR_WIDTH}x{BAR_HEIGHT}+{left}+{top}"
         if geometry != self.geometry:
             self.geometry = geometry
@@ -491,7 +496,8 @@ class Bar:
         elif self.missing_since is not None or self.owner is None:
             lifecycle(self.folder, f"claude window found {owner}")
             self.missing_since = None
-        if owner is None or self.desktop.is_hidden(owner):
+        slot = None if owner is None or self.desktop.is_hidden(owner) else self.slot(owner)
+        if slot is None:
             self.owner = owner
             self.root.withdraw()
         else:
@@ -500,7 +506,7 @@ class Bar:
                 self.root.deiconify()
                 self.root.update_idletasks()
             self.desktop.attach(self.root, owner)
-            self.place()
+            self.place(slot)
             self.sample_background()
             self.status = read_status(self.status_path)
             self.redraw()

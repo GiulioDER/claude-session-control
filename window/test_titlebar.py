@@ -42,6 +42,8 @@ titlebar = importlib.util.module_from_spec(_spec)
 sys.modules["titlebar"] = titlebar
 _loader.exec_module(titlebar)
 
+from desktop import Rect
+
 
 class BarTest(unittest.TestCase):
     def setUp(self) -> None:
@@ -175,6 +177,55 @@ class BarTest(unittest.TestCase):
         pending = self.bar.root.tk.splitlist(self.bar.root.tk.call("after", "info"))
         self.assertTrue(pending, "no next tick scheduled after a failed one")
 
+    def confirm_text(self) -> str:
+        texts = []
+        pending = [self.bar.confirm_window]
+        while pending:
+            widget = pending.pop()
+            pending.extend(widget.winfo_children())
+            if isinstance(widget, titlebar.tk.Label):
+                texts.append(widget.cget("text"))
+        return " | ".join(texts)
+
+    def test_stop_prompt_never_counts_from_a_stale_status(self) -> None:
+        """Invariant: with the controller offline the Stop prompt claims no count it cannot know.
+
+        The command carries no target list: Stop reaches every session working when it runs.
+        Red proof 2026-11-29 against the pre-fix titlebar.pyw (snapshot of f748774): fails on
+        `assertNotIn("Stop 2", ...)` with "Stop 2 working sessions?" read from a status 60 s
+        old, because open_confirm counted from self.status without checking it was current
+        (BUG-003).
+        """
+        self.bar.status = dict(self.bar.status, updatedAt=(time.time() - 60) * 1000)
+        self.click("stop")
+        text = self.confirm_text()
+        self.assertNotIn("Stop 2", text)
+        self.assertIn("every working session", text)
+        self.bar.cancel_stop()
+
+    def test_bar_hides_where_the_title_bar_has_no_room(self) -> None:
+        """Invariant: the bar never covers the window's own title bar buttons; with no room it hides.
+
+        Red proof 2026-11-29 against the pre-fix titlebar.pyw (snapshot of f748774): fails on
+        `assertEqual(state, "withdrawn")` with the bar shown at x 560 over the buttons of a
+        900 px window, because place() clamped it rightward past the reserved gap (ENV-001).
+        """
+        desk = self.bar.desktop
+        saved = (desk.find_claude, desk.is_alive, desk.is_hidden, desk.bounds, desk.attach, desk.background)
+        desk.find_claude, desk.is_alive, desk.is_hidden = (lambda: 1), (lambda _h: True), (lambda _h: False)
+        desk.attach, desk.background = (lambda _w, _h: None), (lambda _x, _y: None)
+        try:
+            desk.bounds = lambda _h: Rect(0, 0, 900, 800)
+            self.bar.owner = None
+            self.bar.track()
+            self.assertEqual(self.bar.root.state(), "withdrawn")
+            desk.bounds = lambda _h: Rect(0, 0, 1920, 1000)
+            self.bar.track()
+            self.assertEqual(self.bar.root.state(), "normal")
+            self.assertTrue(self.bar.geometry.endswith(f"+{1920 - desk.right_gap - titlebar.BAR_WIDTH}+{desk.top_offset}"))
+        finally:
+            desk.find_claude, desk.is_alive, desk.is_hidden, desk.bounds, desk.attach, desk.background = saved
+
     def test_heartbeat_is_written_each_tick(self) -> None:
         """Invariant: the bar tells the mod it is alive, so the mod does not launch a second one."""
         self.bar.follow()
@@ -217,6 +268,20 @@ class ReplaceWhileReadTest(unittest.TestCase):
             finally:
                 kernel32.CloseHandle(handle)
             self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"at": 1})
+
+
+class StatusTest(unittest.TestCase):
+    def test_a_status_that_is_not_an_object_reads_as_none(self) -> None:
+        """Invariant: a status.json holding valid JSON that is not an object reads as no status.
+
+        Red proof 2026-11-29 against the pre-fix titlebar.pyw (snapshot of f748774): fails on
+        `assertIsNone` with [] returned, which every later status.get(...) in headline() and
+        redraw() would raise on (DAT-001 sibling).
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "status.json"
+            path.write_text("[]", encoding="utf-8")
+            self.assertIsNone(titlebar.read_status(path))
 
 
 class VersionTest(unittest.TestCase):

@@ -107,6 +107,8 @@ def parse_record(path: Path) -> Record | None:
         record = json.loads(path.read_text(encoding="utf-8"))
     except ValueError:
         return None
+    if not isinstance(record, dict):
+        return None
     local_id = record.get("sessionId")
     if not isinstance(local_id, str):
         return None
@@ -161,16 +163,17 @@ def index_children(root: Path) -> dict[str, list[Path]]:
 
 def is_finished(meta: Path) -> bool:
     try:
-        return json.loads(meta.read_text(encoding="utf-8")).get("finished") is True
+        data = json.loads(meta.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
+    return isinstance(data, dict) and data.get("finished") is True
 
 
-def scan(roots: Roots, now: float) -> list[Session]:
+def scan(roots: Roots, now: float, sessions: list[Session] | None = None) -> list[Session]:
     projects = index_children(roots.projects)
     temp = index_children(roots.temp)
     working: list[Session] = []
-    for session in read_sessions(roots.sessions):
+    for session in read_sessions(roots.sessions) if sessions is None else sessions:
         if session.is_archived:
             continue
         for cli_id in session.cli_ids:
@@ -200,6 +203,7 @@ def scan(roots: Roots, now: float) -> list[Session]:
 
 
 def report(roots: Roots, now: float) -> dict:
+    sessions = read_sessions(roots.sessions)
     return {
         "scannedAt": int(now * 1000),
         "working": [
@@ -210,6 +214,7 @@ def report(roots: Roots, now: float) -> dict:
                 "tasks": s.tasks,
                 "reasons": s.reasons,
             }
-            for s in scan(roots, now)
+            for s in scan(roots, now, sessions)
         ],
+        "sessions": [{"sessionId": s.local_id, "cliIds": sorted(s.cli_ids)} for s in sessions if not s.is_archived],
     }
