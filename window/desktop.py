@@ -8,6 +8,7 @@ experimental and has only been run against recorded System Events answers.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import time
@@ -29,6 +30,45 @@ PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 DWMWA_EXTENDED_FRAME_BOUNDS = 9
 GA_ROOT = 2
 GWLP_HWNDPARENT = -8
+DELETE = 0x00010000
+FILE_SHARE_ALL = 0x7
+OPEN_EXISTING = 3
+FILE_RENAME_INFO_EX = 22
+RENAME_REPLACE_POSIX = 0x1 | 0x2
+
+
+def replace(src: Path, dst: Path) -> None:
+    """Rename src over dst atomically, also while another process has dst open.
+
+    On Windows os.replace refuses a destination another process is reading (the mod reads
+    command.json every second and bar.json every poll); the POSIX-semantics rename of
+    Windows 10 1607 and later replaces it, the reader keeping the old file.
+    """
+    if sys.platform != "win32":
+        os.replace(src, dst)
+        return
+    import ctypes
+    import ctypes.wintypes as wt
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.restype = wt.HANDLE
+    kernel32.CreateFileW.argtypes = [wt.LPCWSTR, wt.DWORD, wt.DWORD, ctypes.c_void_p, wt.DWORD, wt.DWORD, wt.HANDLE]
+    kernel32.SetFileInformationByHandle.argtypes = [wt.HANDLE, ctypes.c_int, ctypes.c_void_p, wt.DWORD]
+    name = str(Path(dst).resolve()).encode("utf-16-le")
+
+    class RenameInfo(ctypes.Structure):
+        _fields_ = [("flags", wt.ULONG), ("root", wt.HANDLE), ("length", wt.DWORD), ("name", ctypes.c_byte * (len(name) + 2))]
+
+    info = RenameInfo(RENAME_REPLACE_POSIX, None, len(name))
+    ctypes.memmove(info.name, name, len(name))
+    handle = kernel32.CreateFileW(str(src), DELETE, FILE_SHARE_ALL, None, OPEN_EXISTING, 0, None)
+    if handle == wt.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        if not kernel32.SetFileInformationByHandle(handle, FILE_RENAME_INFO_EX, ctypes.byref(info), ctypes.sizeof(info)):
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        kernel32.CloseHandle(handle)
 
 
 class WindowsDesktop:

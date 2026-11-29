@@ -18,7 +18,7 @@ from pathlib import Path
 from tkinter import font as tkfont
 
 import activity
-from desktop import choose_desktop, config_number
+from desktop import choose_desktop, config_number, replace
 
 BG = "#191919"
 BORDER = "#303030"
@@ -58,7 +58,7 @@ def lifecycle(folder: Path, event: str) -> None:
 def write_json(path: Path, value: dict) -> None:
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(value), encoding="utf-8")
-    os.replace(tmp, path)
+    replace(tmp, path)
 
 
 def scan_forever(folder: Path) -> None:
@@ -265,6 +265,7 @@ class Bar:
         self.pressed: Key | None = None
         self.log_window: tk.Toplevel | None = None
         self.missing_since: float | None = None
+        self.is_closed = False
         self.dots: dict[str, tk.PhotoImage] = {}
         step = KEY_WIDTH + KEY_GAP
         self.pills = {
@@ -467,6 +468,14 @@ class Bar:
         self.log_window = top
 
     def follow(self) -> None:
+        """One tick; the next is armed even when this one raises, which Tk then reports."""
+        try:
+            self.track()
+        finally:
+            if not self.is_closed:
+                self.root.after(TICK_MS, self.follow)
+
+    def track(self) -> None:
         write_json(self.folder / "bar.json", {"pid": os.getpid(), "at": int(time.time() * 1000)})
         alive = self.owner is not None and self.desktop.is_alive(self.owner)
         owner = self.owner if alive else self.desktop.find_claude()
@@ -476,6 +485,7 @@ class Bar:
                 lifecycle(self.folder, "claude window gone")
             if time.time() - self.missing_since >= EXIT_AFTER_SECONDS:
                 lifecycle(self.folder, "exit: claude closed")
+                self.is_closed = True
                 self.root.destroy()
                 return
         elif self.missing_since is not None or self.owner is None:
@@ -494,7 +504,6 @@ class Bar:
             self.sample_background()
             self.status = read_status(self.status_path)
             self.redraw()
-        self.root.after(TICK_MS, self.follow)
 
     def run(self) -> None:
         self.root.after(0, self.follow)
@@ -502,6 +511,9 @@ class Bar:
 
 
 def main() -> int:
+    if sys.version_info < (3, 11):
+        print(f"SessionControl's bar needs Python 3.11 or newer, not {sys.version_info[0]}.{sys.version_info[1]}", file=sys.stderr)
+        return 2
     if len(sys.argv) != 2:
         print("usage: titlebar.pyw <bridge folder>", file=sys.stderr)
         return 2

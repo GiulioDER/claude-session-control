@@ -94,22 +94,51 @@ def last_entry_time(path: Path) -> float:
     return 0.0
 
 
+Record = tuple[str, frozenset[str], bool]
+
+# path -> ((st_mtime_ns, st_size), parsed record or None): the app keeps every record it
+# ever wrote, so a scan re-parses only the files whose stat changed since the last one.
+_records: dict[Path, tuple[tuple[int, int], Record | None]] = {}
+
+
+def parse_record(path: Path) -> Record | None:
+    """The record's fields, None for a file that is not one; an OSError (a file briefly in use) propagates."""
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError:
+        return None
+    local_id = record.get("sessionId")
+    if not isinstance(local_id, str):
+        return None
+    cli_ids = frozenset(
+        value
+        for value in (record.get("cliSessionId"), record.get("lastAssistantCliSessionId"))
+        if isinstance(value, str) and value
+    )
+    return local_id, cli_ids, bool(record.get("isArchived"))
+
+
 def read_sessions(root: Path) -> list[Session]:
     found: list[Session] = []
+    seen: dict[Path, tuple[tuple[int, int], Record | None]] = {}
     for path in root.rglob("local_*.json"):
         try:
-            record = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            stat = path.stat()
+        except OSError:
             continue
-        local_id = record.get("sessionId")
-        if not isinstance(local_id, str):
-            continue
-        cli_ids = {
-            value
-            for value in (record.get("cliSessionId"), record.get("lastAssistantCliSessionId"))
-            if isinstance(value, str) and value
-        }
-        found.append(Session(local_id, cli_ids, bool(record.get("isArchived"))))
+        key = (stat.st_mtime_ns, stat.st_size)
+        cached = _records.get(path)
+        if cached is None or cached[0] != key:
+            try:
+                cached = (key, parse_record(path))
+            except OSError:
+                continue
+        seen[path] = cached
+        record = cached[1]
+        if record is not None:
+            found.append(Session(record[0], set(record[1]), record[2]))
+    _records.clear()
+    _records.update(seen)
     return found
 
 

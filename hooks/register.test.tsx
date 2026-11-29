@@ -42,13 +42,31 @@ const norm = (path: unknown) => String(path).replaceAll('\\', '/')
 
 const system: { os: string | undefined } = { os: 'Windows_NT' }
 
-function engine(on: Parameters<Body>[1], sessions: Row[], failFor: string[] = []) {
+type Hold = { onSend: (files: Map<string, string>) => Promise<void> }
+
+const reads: { count: number; waiters: { at: number; done: () => void }[] } = { count: 0, waiters: [] }
+
+/** The engine clock each test starts at NOW; a test may move it on. */
+const clock = { now: NOW }
+
+/** Resolves once the mod has read command.json `n` more times (its 1 s command timer). */
+const commandReads = (n: number) =>
+  new Promise<void>(done => {
+    reads.waiters.push({ at: reads.count + n, done })
+  })
+
+function engine(on: Parameters<Body>[1], sessions: Row[], failFor: string[] = [], hold?: Hold) {
   const calls: Call[] = []
   const store = new Map<string, unknown>()
   const files = new Map<string, string>()
-  on('tool.call', (_, e) => {
+  on('tool.call', async (_, e) => {
     const call = e as unknown as Call
     calls.push({ tool: call.tool, session_id: call.session_id, message: call.message, limit: call.limit, group: call.group })
+    if (hold !== undefined && call.tool.endsWith('send_message')) {
+      const pending = hold
+      hold = undefined
+      await pending.onSend(files)
+    }
     if (call.tool.endsWith('list_sessions')) {
       const listed = call.group === undefined ? sessions : sessions.filter(r => (r as { group?: string }).group === call.group)
       const text = (call.limit ?? 20) > CAP_ROWS ? OVER_CAP : JSON.stringify(listed)
@@ -72,13 +90,19 @@ function engine(on: Parameters<Body>[1], sessions: Row[], failFor: string[] = []
 
     return { value: undefined }
   })
-  on('clock.now', () => ({ value: NOW }))
+  clock.now = NOW
+  on('clock.now', () => ({ value: clock.now }))
   on('clock.sleep', () => ({ value: undefined }))
   on('clock.every', () => ({ value: undefined }))
   on('session.id', () => ({ value: 'cli-me' }))
   on('env.get', (_, e) => ({ value: e.name === 'OS' ? system.os : 'C:/h' }))
   on('fs.exists', (_, e) => ({ value: files.has(norm(e.path)) }))
   on('fs.read', (_, e) => {
+    if (norm(e.path).endsWith('/command.json')) {
+      reads.count += 1
+      for (const w of reads.waiters.filter(w => reads.count >= w.at)) w.done()
+      reads.waiters = reads.waiters.filter(w => reads.count < w.at)
+    }
     const text = files.get(norm(e.path))
     if (text === undefined) throw new Error('missing')
 
@@ -238,6 +262,74 @@ test('a session busy only with subagents is paused, this session is not', async 
   await ui.press({ key: 'pause' })
   expect(sentTo(calls, 'send_message')).toEqual(['local_c'])
   expect((await ui.find({ type: 'Text', text: /subagents/ }))?.text).toBe('working, 2 subagents')
+  await ui.unmount()
+})
+
+/**
+ * Invariant: a command the bar writes while another action runs is carried out once that
+ * action ends, not marked done and dropped.
+ * Red proof 2026-11-29 against the pre-fix register.tsx (snapshot of 48ae74c): fails on
+ * `toEqual(['local_a', 'local_b'])` with no stop_session at all, because checkCommand
+ * stored the id as handled before runAction returned on `busy`.
+ */
+test('a Stop sent from the bar during a Pause runs after the Pause', async ($, on) => {
+  const stop = JSON.stringify({ id: 'cmd-stop', action: 'stop', at: NOW })
+  const { calls } = engine(on, fixture(), [], {
+    onSend: async files => {
+      files.set(`${BRIDGE}/command.json`, stop)
+      await commandReads(3)
+    },
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount(PANE)
+
+  await ui.press({ key: 'pause' })
+  await commandReads(5)
+  expect(sentTo(calls, 'stop_session')).toEqual(['local_a', 'local_b'])
+  await ui.unmount()
+})
+
+/**
+ * Invariant: a command that waited behind a long action is not dropped as stale; its age
+ * counts from when that action ended.
+ * Red proof 2026-11-29 against the pass-1 snapshot of register.tsx (FIX-002 as first
+ * written): fails on `toEqual(['local_a', 'local_b'])` with no stop_session, because the
+ * TTL counted from the bar's write and the 20 s Pause outlived it (FA-1-5).
+ */
+test('a Stop that waited behind a long Pause still runs', async ($, on) => {
+  const stop = JSON.stringify({ id: 'cmd-late', action: 'stop', at: NOW })
+  const { calls } = engine(on, fixture(), [], {
+    onSend: async files => {
+      files.set(`${BRIDGE}/command.json`, stop)
+      await commandReads(3)
+      clock.now = NOW + 20_000
+    },
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount(PANE)
+
+  await ui.press({ key: 'pause' })
+  await commandReads(5)
+  expect(sentTo(calls, 'stop_session')).toEqual(['local_a', 'local_b'])
+  await ui.unmount()
+})
+
+/**
+ * Invariant: a config.json that cannot be read as JSON stops Pause and Stop and says why;
+ * it never widens them from the configured group to every session.
+ * Red proof 2026-11-29 against the pre-fix register.tsx (snapshot of 48ae74c): fails on
+ * `toEqual([])` with local_a and local_b paused, because readScope answered a parse error
+ * with "no group".
+ */
+test('an unreadable config.json stops the controls instead of widening them', async ($, on) => {
+  const { calls, files } = engine(on, fixture())
+  files.set(`${BRIDGE}/config.json`, '{"group": "test",}')
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount(PANE)
+
+  await ui.press({ key: 'pause' })
+  expect(sentTo(calls, 'send_message')).toEqual([])
+  expect((await ui.find({ type: 'Text', text: /pause failed/ }))?.text).toContain('config.json')
   await ui.unmount()
 })
 

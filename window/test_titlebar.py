@@ -24,10 +24,13 @@ from __future__ import annotations
 
 import importlib.machinery
 import importlib.util
+import io
 import json
+import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 from pathlib import Path
 
@@ -152,6 +155,26 @@ class BarTest(unittest.TestCase):
         self.assertIn("claude window gone", log)
         self.assertIn("exit: claude closed", log)
 
+    def test_a_failed_tick_keeps_the_bar_ticking(self) -> None:
+        """Invariant: an error in one tick (a slow osascript, a file in use) does not end the loop.
+
+        Red proof 2026-11-29 against the pre-fix titlebar.pyw (snapshot of 48ae74c): fails on
+        `assertTrue(pending)` with no tick scheduled, because follow() re-armed itself only on
+        its last line.
+        """
+        def slow() -> None:
+            raise subprocess.TimeoutExpired("osascript", 5)
+
+        find = self.bar.desktop.find_claude
+        self.bar.desktop.find_claude = slow
+        try:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                self.bar.follow()
+        finally:
+            self.bar.desktop.find_claude = find
+        pending = self.bar.root.tk.splitlist(self.bar.root.tk.call("after", "info"))
+        self.assertTrue(pending, "no next tick scheduled after a failed one")
+
     def test_heartbeat_is_written_each_tick(self) -> None:
         """Invariant: the bar tells the mod it is alive, so the mod does not launch a second one."""
         self.bar.follow()
@@ -159,6 +182,69 @@ class BarTest(unittest.TestCase):
         beat = json.loads((self.folder / "bar.json").read_text())
         self.assertGreater(beat["pid"], 0)
         self.assertLess(abs(beat["at"] / 1000 - time.time()), 5)
+
+
+FILE_SHARE_ALL = 0x7
+GENERIC_READ = 0x80000000
+OPEN_EXISTING = 3
+
+
+@unittest.skipUnless(sys.platform == "win32", "the sharing violation is Windows behaviour")
+class ReplaceWhileReadTest(unittest.TestCase):
+    def test_write_lands_while_the_mod_has_the_file_open(self) -> None:
+        """Invariant: a bridge file is replaced even while the mod is reading it.
+
+        The reader holds the file the way Node and Bun open it (read, write and delete
+        sharing); measured 2026-11-29, os.replace failed 5,352 times in 8,258 under such
+        readers and the POSIX-semantics rename 0 times in 5,653.
+        Red proof 2026-11-29 against the pre-fix titlebar.pyw (snapshot of 48ae74c): fails on
+        `self.fail` with "[WinError 5] Access is denied", because write_json used os.replace.
+        """
+        import ctypes
+        import ctypes.wintypes as wt
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateFileW.restype = wt.HANDLE
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "bar.json"
+            path.write_text("{}", encoding="utf-8")
+            handle = kernel32.CreateFileW(str(path), GENERIC_READ, FILE_SHARE_ALL, None, OPEN_EXISTING, 0, None)
+            self.assertNotEqual(handle, wt.HANDLE(-1).value)
+            try:
+                titlebar.write_json(path, {"at": 1})
+            except PermissionError as err:
+                self.fail(f"write refused while the file was open: {err}")
+            finally:
+                kernel32.CloseHandle(handle)
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"at": 1})
+
+
+class VersionTest(unittest.TestCase):
+    def test_older_python_is_refused_with_a_message(self) -> None:
+        """Invariant: under Python older than 3.11 the bar exits at once and says why.
+
+        Red proof 2026-11-29 against the pre-fix titlebar.pyw (snapshot of 48ae74c): fails on
+        `assertEqual(code, 2)` with 0, because main() ran on (the stub desktop's lock then
+        refused it), and on 3.10 the scanner silently dropped every transcript timestamp.
+        """
+        class Desktop:
+            def prepare(self) -> None:
+                return None
+
+            def lock(self, _folder: Path) -> bool:
+                return False
+
+        err = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = types.SimpleNamespace(version_info=(3, 10, 11), argv=["titlebar.pyw", tmp], stderr=err)
+            real_sys, real_choose = titlebar.sys, titlebar.choose_desktop
+            titlebar.sys, titlebar.choose_desktop = fake, Desktop
+            try:
+                code = titlebar.main()
+            finally:
+                titlebar.sys, titlebar.choose_desktop = real_sys, real_choose
+        self.assertEqual(code, 2)
+        self.assertIn("3.11", err.getvalue())
 
 
 if __name__ == "__main__":
