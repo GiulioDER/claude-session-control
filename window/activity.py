@@ -4,7 +4,7 @@ The app's own session list marks a session running only while a turn is in progr
 session whose subagents or background tasks are still going reads as idle. This scanner
 reads the files those keep writing:
 
-- the app's session record (Claude-Data/<profile>/claude-code-sessions/**/local_*.json),
+- the app's session record (Claude-Data/<profile>/claude-code-sessions/*/*/local_*.json),
   which links a desktop session id to its transcript id (cliSessionId);
 - the transcript, ~/.claude/projects/<folder>/<cliSessionId>.jsonl;
 - subagent logs, ~/.claude/projects/<folder>/<cliSessionId>/subagents/agent-*.jsonl, with
@@ -145,18 +145,25 @@ def parse_record(path: Path) -> Record | None:
     return local_id, cli_ids, bool(record.get("isArchived"))
 
 
+# Records sit two folders below the root; deeper folders hold other files under the same
+# names (waiting-input/local_*.json, a saved prompt draft; layout seen 2026-11-29).
+RECORD_DEPTH = 2
+
+
 def record_files(root: Path):
-    """Each local_*.json under root with its stat, from the directory listing (no stat call per file on Windows)."""
-    folders = [root]
+    """Each local_*.json two folders below root with its stat, from the directory listing (no stat call per file on Windows)."""
+    folders = [(root, 0)]
     while folders:
+        folder, depth = folders.pop()
         try:
-            entries = list(os.scandir(folders.pop()))
+            entries = list(os.scandir(folder))
         except OSError:
             continue
         for entry in entries:
             if entry.is_dir(follow_symlinks=False):
-                folders.append(Path(entry.path))
-            elif entry.name.startswith("local_") and entry.name.endswith(".json"):
+                if depth < RECORD_DEPTH:
+                    folders.append((Path(entry.path), depth + 1))
+            elif depth == RECORD_DEPTH and entry.name.startswith("local_") and entry.name.endswith(".json"):
                 try:
                     yield Path(entry.path), entry.stat()
                 except OSError:

@@ -76,11 +76,14 @@ type Working = {
   inScope: (id: string) => boolean
   subagents: number
   isScanned: boolean
+  self?: string
 }
 
 const timers: { ticker?: Timer; commands?: Timer; disarm?: Timer; lease?: Timer } = {}
 const lastAction: { startedAt?: number; endedAt?: number; isRunning?: boolean } = {}
 const bridge: { dir?: string; isWindowStarted?: boolean; failedAt?: number } = {}
+/** The main loop's running turn in this session, which Stop ends for this session. */
+const ownTurn: { id?: string } = {}
 
 function pauseText(id: string): string {
   return [
@@ -246,18 +249,21 @@ async function findWorking($: Api): Promise<Working> {
   const me = await $.session.id()
   const activity = await readActivity($)
   const listed = new Set(rows.map(r => r.sessionId))
-  // The list stops at LIST_LIMIT rows and leaves out this session; with no group, the scan's
-  // records name every other unarchived session.
-  const isScannedOther = (id: string) => activity.known?.get(id)?.includes(me) === false
-  const inScope = (id: string) => listed.has(id) || (group === undefined && isScannedOther(id))
+  // The list stops at LIST_LIMIT rows and leaves out this session (the controller); with no
+  // group, the scan's records name every unarchived session, this one included.
+  const isMe = (a: ScannedSession) => a.cliIds.includes(me)
+  const self = [...(activity.known ?? [])].find(([, cliIds]) => cliIds.includes(me))?.[0] ?? activity.list.find(isMe)?.sessionId
+  const inScope = (id: string) => listed.has(id) || (group === undefined && (activity.known?.has(id) === true || id === self))
   const turns = new Set(rows.filter(r => r.isRunning === true).map(r => r.sessionId))
-  const others = activity.list.filter(a => !a.cliIds.includes(me) && inScope(a.sessionId))
-  const working = [...new Set([...turns, ...others.map(a => a.sessionId)])]
-  const background = others.filter(a => (Number(a.subagents) || 0) > 0 || (Number(a.tasks) || 0) > 0)
+  const scanned = activity.list.filter(a => inScope(a.sessionId))
+  // This session last: the others are reached before its own conversation is told to stop.
+  const ordered = [...scanned.filter(a => !isMe(a)), ...scanned.filter(isMe)]
+  const working = [...new Set([...turns, ...ordered.map(a => a.sessionId)])]
+  const background = scanned.filter(a => (Number(a.subagents) || 0) > 0 || (Number(a.tasks) || 0) > 0)
   const busy = new Set([...turns, ...background.map(a => a.sessionId)])
-  const subagents = others.reduce((n, a) => n + (Number(a.subagents) || 0), 0)
+  const subagents = scanned.reduce((n, a) => n + (Number(a.subagents) || 0), 0)
 
-  return { ids: working, turns, busy, inScope, subagents, isScanned: activity.isFresh }
+  return { ids: working, turns, busy, inScope, subagents, isScanned: activity.isFresh, self }
 }
 
 async function resumeTargets($: Api): Promise<Set<string>> {
@@ -292,11 +298,27 @@ async function poll($: Api): Promise<void> {
   await startWindow($)
 }
 
-async function eachSession($: Api, targets: string[], kind: Action, turns: Set<string> = new Set()): Promise<Outcome> {
+/**
+ * The app refuses session tools that name the calling session, so this session is told
+ * through its own prompt. The prompt runs once this session is idle, which can be after the
+ * action ends; a failure then reaches the log rather than the action's summary.
+ */
+async function tellOwnSession($: Api, id: string, kind: Action): Promise<void> {
+  if (kind === 'stop' && ownTurn.id !== undefined) {
+    const turnId = ownTurn.id
+    ownTurn.id = undefined
+    await $.turn.abort({ turnId })
+  }
+  const text = kind === 'pause' ? pauseText(id) : kind === 'resume' ? resumeText(id) : stopText()
+  void $.prompt.submit({ text }).catch(err => addLog($, `${kind} of this session failed: ${message(err)}`))
+}
+
+async function eachSession($: Api, targets: string[], kind: Action, self: string | undefined, turns: Set<string> = new Set()): Promise<Outcome> {
   const outcome: Outcome = { done: [], failed: [] }
   for (const id of targets) {
     try {
-      if (kind === 'stop') {
+      if (id === self) await tellOwnSession($, id, kind)
+      else if (kind === 'stop') {
         if (turns.has(id)) await stopOrThrow($, id)
         await sendOrThrow($, id, stopText())
       } else await sendOrThrow($, id, kind === 'pause' ? pauseText(id) : resumeText(id))
@@ -310,8 +332,8 @@ async function eachSession($: Api, targets: string[], kind: Action, turns: Set<s
 }
 
 async function doPause($: Api): Promise<string> {
-  const running = (await findWorking($)).ids
-  const outcome = await eachSession($, running, 'pause')
+  const working = await findWorking($)
+  const outcome = await eachSession($, working.ids, 'pause', working.self)
   await $.store.set(KEY_PAUSED, [...new Set([...ids(await $.store.get(KEY_PAUSED)), ...outcome.done])])
 
   return summary('paused', outcome)
@@ -321,7 +343,7 @@ async function doResume($: Api): Promise<string> {
   const working = await findWorking($)
   const running = working.busy
   const all = [...(await resumeTargets($))].filter(id => working.inScope(id))
-  const outcome = await eachSession($, all.filter(id => !running.has(id)), 'resume')
+  const outcome = await eachSession($, all.filter(id => !running.has(id)), 'resume', working.self)
   const resumed = new Set(outcome.done)
   await $.store.set(KEY_PAUSED, ids(await $.store.get(KEY_PAUSED)).filter(id => !resumed.has(id)))
   await $.store.set(KEY_RECOVER, ids(await $.store.get(KEY_RECOVER)).filter(id => !resumed.has(id)))
@@ -333,7 +355,7 @@ async function doResume($: Api): Promise<string> {
 async function doStop($: Api): Promise<string> {
   const working = await findWorking($)
 
-  return summary('stopped', await eachSession($, working.ids, 'stop', working.turns))
+  return summary('stopped', await eachSession($, working.ids, 'stop', working.self, working.turns))
 }
 
 async function act($: Api, name: Action): Promise<string> {
@@ -574,6 +596,18 @@ export const register: Register = on => {
     await tryLead($)
 
     return started
+  })
+
+  on('turn.start', async (_, e, next) => {
+    if (e.agentId === undefined) ownTurn.id = e.turnId
+
+    return next(e)
+  })
+
+  on('turn.complete', async (_, e, next) => {
+    if (e.agentId === undefined && ownTurn.id === e.turnId) ownTurn.id = undefined
+
+    return next(e)
   })
 
   on('tool.call', { tool: `mcp__${PANE}__${STATUS_TOOL}` }, async $ => {
