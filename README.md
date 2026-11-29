@@ -18,6 +18,8 @@ Use **SessionControl**, the app that makes you do the thing you don't want to do
 
 **Available for Windows and macOS.** Windows is tested live; macOS is experimental and not yet tested on a Mac.
 
+![SessionControl in the title bar of the Claude desktop app](assets/screenshot.png)
+
 ## Install
 
 At the prompt of a terminal session:
