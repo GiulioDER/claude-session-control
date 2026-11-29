@@ -183,6 +183,44 @@ class ScanTest(unittest.TestCase):
             self.fail(f"one undecodable record failed the whole scan: {err}")
         self.assertIn("local_a", found)
 
+    def test_records_that_are_not_objects_cost_only_themselves(self) -> None:
+        """Invariant: a session record or subagent meta holding valid JSON that is not an object
+        (a list, null) is skipped like any other non-record; the scan of the rest goes on.
+
+        Red proof 2026-11-29 against the pre-fix activity.py (snapshot of f748774): fails on
+        `self.fail` with "'list' object has no attribute 'get'", the whole scan lost, because
+        parse_record and is_finished called .get on whatever json.loads returned (DAT-001).
+        """
+        self.layout.session("local_a", "cli-a")
+        self.layout.transcript("cli-a", entry_at=NOW - 10, written_at=NOW - 10)
+        (self.layout.roots.sessions / "a" / "b" / "local_bad.json").write_text("[]")
+        self.layout.session("local_s", "cli-s")
+        self.layout.subagent("cli-s", "one", finished=None, written_at=NOW - 30)
+        (self.layout.roots.projects / "proj" / "cli-s" / "subagents" / "agent-one.meta.json").write_text("null")
+        try:
+            found = self.working()
+        except AttributeError as err:
+            self.fail(f"a non-object record failed the whole scan: {err}")
+        self.assertIn("local_a", found)
+        self.assertEqual(found["local_s"].subagents, 1)
+
+    def test_report_lists_every_unarchived_session(self) -> None:
+        """Invariant: the report names every unarchived session with its transcript ids, idle or not,
+        so the mod can tell a session past the app's 50-row list from one archived or gone.
+
+        Red proof 2026-11-29 against the pass-2 snapshot of activity.py: fails on
+        `assertEqual` with no "sessions" key, because report() wrote only the working ones
+        (FA-2-1).
+        """
+        self.layout.session("local_a", "cli-a")
+        self.layout.session("local_idle", "cli-idle")
+        self.layout.session("local_old", "cli-old", is_archived=True)
+        self.layout.transcript("cli-a", entry_at=NOW - 10, written_at=NOW - 10)
+        out = activity.report(self.layout.roots, NOW)
+        self.assertEqual(sorted((s["sessionId"], s["cliIds"]) for s in out.get("sessions", [])),
+                         [("local_a", ["cli-a"]), ("local_idle", ["cli-idle"])])
+        self.assertEqual([w["sessionId"] for w in out["working"]], ["local_a"])
+
     def test_missing_layout_finds_nothing(self) -> None:
         roots = activity.Roots(Path(self.tmp.name) / "no", Path(self.tmp.name) / "no", Path(self.tmp.name) / "no")
         self.assertEqual(activity.scan(roots, time.time()), [])

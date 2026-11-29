@@ -60,6 +60,7 @@ That is all. The first desktop session you open takes control and the bar appear
 
 - The bar appears with the first session you open after the app starts, not with the app itself: a plugin runs only inside a session.
 - A session counts as working until 2 minutes after its last activity, so the count drops to 0 with that delay.
+- The bar hides while the Claude window is too narrow to hold it clear of the window's own buttons; a smaller `barRight` makes room.
 - The scanner reads the app's internal files. An app update that changes their layout makes it count only sessions in a turn; it never invents one.
 
 ## Tests

@@ -24,7 +24,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 
 import activity  # noqa: E402 the path line above makes the sibling module importable
-from desktop import MacDesktop, Rect  # noqa: E402 same reason
+from desktop import MacDesktop, Rect, config_number  # noqa: E402 same reason
 
 
 class Clock:
@@ -98,6 +98,24 @@ class MacFoldersTest(unittest.TestCase):
             self.assertEqual(roots.sessions, sessions)
             self.assertEqual(roots.temp, temp)
             self.assertEqual(roots.projects, home / ".claude" / "projects")
+
+
+class ConfigTest(unittest.TestCase):
+    def test_a_config_that_is_not_an_object_gives_the_defaults(self) -> None:
+        """Invariant: config.json holding valid JSON that is not an object leaves the placement at its defaults.
+
+        Red proof 2026-11-29 against the pre-fix desktop.py (snapshot of f748774): fails on
+        `self.fail` with "'list' object has no attribute 'get'", raised from every tick's
+        place(), because config_number called .get on whatever json.loads returned (DAT-001
+        sibling).
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "config.json").write_text("[]", encoding="utf-8")
+            try:
+                value = config_number(Path(tmp), "barRight", 352)
+            except AttributeError as err:
+                self.fail(f"a non-object config.json raised: {err}")
+            self.assertEqual(value, 352)
 
 
 if __name__ == "__main__":
