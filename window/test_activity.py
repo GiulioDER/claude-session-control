@@ -221,6 +221,56 @@ class ScanTest(unittest.TestCase):
                          [("local_a", ["cli-a"]), ("local_idle", ["cli-idle"])])
         self.assertEqual([w["sessionId"] for w in out["working"]], ["local_a"])
 
+    def test_a_newest_record_longer_than_the_tail_still_counts(self) -> None:
+        """Invariant: a transcript whose newest record is longer than TAIL_BYTES still dates its last entry.
+
+        Red proof 2026-11-29 against activity.py at 549f1fb: fails on `assertIn` with local_a
+        missing, because last_entry_time read only the last 64 KiB, found no whole line, and
+        returned 0.0 (DAT-002).
+        """
+        self.layout.session("local_a", "cli-a")
+        path = self.layout.roots.projects / "proj" / "cli-a.jsonl"
+        big = {"type": "user", "x": "A" * 70_000, "timestamp": stamp(NOW - 10)}
+        old = {"type": "user", "timestamp": stamp(NOW - 9000)}
+        path.write_text("\n".join([json.dumps(old), json.dumps(big), ""]))
+        os.utime(path, (NOW - 10, NOW - 10))
+        self.assertIn("local_a", self.working())
+
+    def test_a_known_record_that_fails_to_reread_keeps_its_session(self) -> None:
+        """Invariant: a record the scan knew, rewritten and briefly unreadable, keeps its session for that scan.
+
+        Red proof 2026-11-29 against activity.py at 549f1fb: fails on the second `assertIn`
+        with local_a missing, because read_sessions dropped a path whose re-read raised
+        OSError although its last good record was in hand (DAT-003).
+        """
+        self.layout.session("local_a", "cli-a")
+        self.layout.transcript("cli-a", entry_at=NOW - 10, written_at=NOW - 10)
+        self.assertIn("local_a", self.working())
+        record = self.layout.roots.sessions / "a" / "b" / "local_a.json"
+        record.write_text(record.read_text() + " ")
+        real = Path.read_text
+
+        def busy(path: Path, *args, **kwargs) -> str:
+            if path.name == "local_a.json":
+                raise PermissionError(13, "in use")
+            return real(path, *args, **kwargs)
+
+        Path.read_text = busy
+        try:
+            self.assertIn("local_a", self.working())
+        finally:
+            Path.read_text = real
+
+    def test_readme_states_the_scanner_windows(self) -> None:
+        """Invariant: the README's 2 and 10 minutes are RECENT_SECONDS and SUBAGENT_STALE_SECONDS.
+
+        Red proof 2026-11-29 by mutation: RECENT_SECONDS = 180.0 fails on the first
+        `assertIn` ("3 minutes" not in the README) (CODE-003).
+        """
+        readme = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
+        self.assertIn(f"in the last {int(activity.RECENT_SECONDS // 60)} minutes", readme)
+        self.assertIn(f"({int(activity.SUBAGENT_STALE_SECONDS // 60)} for a subagent", readme)
+
     def test_missing_layout_finds_nothing(self) -> None:
         roots = activity.Roots(Path(self.tmp.name) / "no", Path(self.tmp.name) / "no", Path(self.tmp.name) / "no")
         self.assertEqual(activity.scan(roots, time.time()), [])

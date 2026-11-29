@@ -24,7 +24,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 
 import activity  # noqa: E402 the path line above makes the sibling module importable
-from desktop import MacDesktop, Rect, config_number  # noqa: E402 same reason
+from desktop import (  # noqa: E402 same reason
+    MacDesktop,
+    Rect,
+    config_number,
+    run_command,
+)
 
 
 class Clock:
@@ -99,6 +104,51 @@ class MacFoldersTest(unittest.TestCase):
             self.assertEqual(roots.temp, temp)
             self.assertEqual(roots.projects, home / ".claude" / "projects")
 
+    def test_mac_scan_never_trusts_the_shared_tmp(self) -> None:
+        """Invariant: on macOS the task folder is the user's own TMPDIR, never the world-writable /tmp.
+
+        Red proof 2026-11-29 against activity.py at 549f1fb: fails on `assertEqual` with a
+        shared /tmp candidate chosen when TMPDIR/claude does not exist, because default_roots
+        fell back to /tmp/claude and /private/tmp/claude (SEC-001). Read-only check of the
+        macOS branch; it does not show the layout on a real Mac.
+        """
+        seen: list[list[Path]] = []
+        real = activity.first_existing
+
+        def recording(candidates: list[Path]) -> Path:
+            seen.append(list(candidates))
+            return real(candidates)
+
+        is_own = activity.is_own
+        activity.first_existing = recording
+        activity.is_own = lambda path: path.parts[1:2] != ("tmp",) and path.parts[1:2] != ("private",)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                activity.default_roots("darwin", {"TMPDIR": str(Path(tmp) / "T")}, Path(tmp) / "home")
+        finally:
+            activity.first_existing, activity.is_own = real, is_own
+        self.assertEqual(seen[-1], [Path(tmp) / "T" / "claude"])
+
+    def test_a_folder_another_user_owns_is_not_trusted(self) -> None:
+        """Invariant: is_own is False for an existing folder whose owner is not this user.
+
+        Red proof 2026-11-29: activity.py at 549f1fb has no is_own and fell back to /tmp/claude
+        whoever owned it (SEC-001); this test fails there with AttributeError, so its proof
+        is the mutation `return True` in is_own, which fails on `assertFalse`.
+        """
+        had = hasattr(activity.os, "getuid")
+        real = getattr(activity.os, "getuid", None)
+        activity.os.getuid = lambda: -12345
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                self.assertFalse(activity.is_own(Path(tmp)))
+                self.assertTrue(activity.is_own(Path(tmp) / "missing"))
+        finally:
+            if had:
+                activity.os.getuid = real
+            else:
+                del activity.os.getuid
+
 
 class ConfigTest(unittest.TestCase):
     def test_a_config_that_is_not_an_object_gives_the_defaults(self) -> None:
@@ -116,6 +166,49 @@ class ConfigTest(unittest.TestCase):
             except AttributeError as err:
                 self.fail(f"a non-object config.json raised: {err}")
             self.assertEqual(value, 352)
+
+
+    def test_config_numbers_that_are_not_finite_give_the_defaults(self) -> None:
+        """Invariant: barRight or barTop of Infinity or NaN (json accepts both) leaves the default.
+
+        Red proof 2026-11-29 against desktop.py at 549f1fb: fails on `self.fail` with
+        "cannot convert float infinity to integer", raised from every tick's slot(), because
+        config_number passed any float to int() (DAT-006).
+        """
+        for text in ('{"barRight": Infinity}', '{"barRight": NaN}', '{"barRight": 1e400}', '{"barRight": 1' + "0" * 400 + "}"):
+            with tempfile.TemporaryDirectory() as tmp:
+                (Path(tmp) / "config.json").write_text(text, encoding="utf-8")
+                try:
+                    value = config_number(Path(tmp), "barRight", 352)
+                except (OverflowError, ValueError) as err:
+                    self.fail(f"{text[:20]} raised: {err}")
+                self.assertEqual(value, 352, text[:20])
+
+    def test_a_config_saved_with_a_bom_is_read(self) -> None:
+        """Invariant: a config.json saved with a UTF-8 byte-order mark (Windows PowerShell 5.1) is read.
+
+        Red proof 2026-11-29 against desktop.py at 549f1fb: fails on `assertEqual` with 352,
+        the default, because config_number read with "utf-8" and the BOM failed the parse
+        (DAT-004, the bar's half).
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "config.json").write_bytes(b'\xef\xbb\xbf{"barRight": 100}')
+            self.assertEqual(config_number(Path(tmp), "barRight", 352), 100)
+
+
+class RunCommandTest(unittest.TestCase):
+    def test_a_command_that_cannot_run_answers_nothing(self) -> None:
+        """Invariant: osascript or defaults missing or timing out reads as no answer, not an exception per tick.
+
+        Red proof 2026-11-29 against desktop.py at 549f1fb: fails on `self.fail` with
+        FileNotFoundError, because run_command let subprocess errors escape into every macOS
+        tick (BUG-017). TimeoutExpired takes the same path; it is not timed here (5 s).
+        """
+        try:
+            answer = run_command(["session-control-no-such-program"])
+        except OSError as err:
+            self.fail(f"run_command raised: {err}")
+        self.assertEqual(answer, "")
 
 
 if __name__ == "__main__":

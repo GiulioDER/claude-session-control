@@ -7,7 +7,9 @@ experimental and has only been run against recorded System Events answers.
 
 from __future__ import annotations
 
+import functools
 import json
+import math
 import os
 import subprocess
 import sys
@@ -37,6 +39,20 @@ FILE_RENAME_INFO_EX = 22
 RENAME_REPLACE_POSIX = 0x1 | 0x2
 
 
+@functools.cache
+def rename_kernel32():
+    """kernel32 with the two calls replace() makes, bound once per process."""
+    import ctypes
+    import ctypes.wintypes as wt
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.restype = wt.HANDLE
+    kernel32.CreateFileW.argtypes = [wt.LPCWSTR, wt.DWORD, wt.DWORD, ctypes.c_void_p, wt.DWORD, wt.DWORD, wt.HANDLE]
+    kernel32.SetFileInformationByHandle.argtypes = [wt.HANDLE, ctypes.c_int, ctypes.c_void_p, wt.DWORD]
+    kernel32.CloseHandle.argtypes = [wt.HANDLE]
+    return kernel32
+
+
 def replace(src: Path, dst: Path) -> None:
     """Rename src over dst atomically, also while another process has dst open.
 
@@ -50,11 +66,8 @@ def replace(src: Path, dst: Path) -> None:
     import ctypes
     import ctypes.wintypes as wt
 
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.CreateFileW.restype = wt.HANDLE
-    kernel32.CreateFileW.argtypes = [wt.LPCWSTR, wt.DWORD, wt.DWORD, ctypes.c_void_p, wt.DWORD, wt.DWORD, wt.HANDLE]
-    kernel32.SetFileInformationByHandle.argtypes = [wt.HANDLE, ctypes.c_int, ctypes.c_void_p, wt.DWORD]
-    name = str(Path(dst).resolve()).encode("utf-16-le")
+    kernel32 = rename_kernel32()
+    name = os.path.abspath(dst).encode("utf-16-le")
 
     class RenameInfo(ctypes.Structure):
         _fields_ = [("flags", wt.ULONG), ("root", wt.HANDLE), ("length", wt.DWORD), ("name", ctypes.c_byte * (len(name) + 2))]
@@ -172,7 +185,11 @@ Runner = Callable[[list[str]], str]
 
 
 def run_command(argv: list[str]) -> str:
-    return subprocess.run(argv, capture_output=True, text=True, timeout=5).stdout.strip()
+    """The command's output, or "" when it cannot run or does not answer in 5 s (read as no window)."""
+    try:
+        return subprocess.run(argv, capture_output=True, text=True, timeout=5).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
 
 
 MAC_WINDOW_SCRIPT = """
@@ -270,9 +287,15 @@ def choose_desktop():
 def config_number(folder: Path, key: str, default: int) -> int:
     """A placement override from config.json (barRight, barTop), for title bars this does not know."""
     try:
-        config = json.loads((folder / "config.json").read_text(encoding="utf-8"))
+        config = json.loads((folder / "config.json").read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return default
     value = config.get(key) if isinstance(config, dict) else None
-    return int(value) if isinstance(value, (int, float)) else default
+    if not isinstance(value, (int, float)):
+        return default
+    try:
+        number = float(value)
+    except OverflowError:
+        return default
+    return int(value) if math.isfinite(number) else default
 

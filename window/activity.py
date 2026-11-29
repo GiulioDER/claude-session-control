@@ -12,7 +12,9 @@ reads the files those keep writing:
 - background task output, %TEMP%/claude/<hash>/<cliSessionId>/tasks/*.output.
 
 These are the app's internal files (layout observed 2026-11-29, Claude Code 2.1.330), not
-a public interface: a layout change makes the scan find nothing, never something wrong.
+a public interface: a layout change makes the scan find nothing, with one exception: a
+subagent whose .meta.json is missing or has no "finished" key counts as running until its
+log is SUBAGENT_STALE_SECONDS old.
 """
 
 from __future__ import annotations
@@ -51,6 +53,15 @@ def first_existing(candidates: list[Path]) -> Path:
     return next((path for path in candidates if path.is_dir()), candidates[0] if candidates else Path("missing"))
 
 
+def is_own(path: Path) -> bool:
+    """False for an existing folder another user owns (a world-writable /tmp entry); True where uids do not apply."""
+    try:
+        owner = path.stat().st_uid
+    except OSError:
+        return True
+    return not hasattr(os, "getuid") or owner == os.getuid()
+
+
 def default_roots(platform: str = sys.platform, env: dict | None = None, home: Path | None = None) -> Roots:
     """The app's folders. Windows layout observed 2026-11-29; the macOS ones are best guesses."""
     env = dict(os.environ) if env is None else env
@@ -59,6 +70,7 @@ def default_roots(platform: str = sys.platform, env: dict | None = None, home: P
         support = home / "Library" / "Application Support"
         sessions = sorted(support.glob("Claude-Data/*/claude-code-sessions")) + [support / "Claude" / "claude-code-sessions"]
         temps = [Path(env.get("TMPDIR", "/tmp")) / "claude", Path("/tmp/claude"), Path("/private/tmp/claude")]
+        temps = [path for path in temps if is_own(path)]
     else:
         local = Path(env.get("LOCALAPPDATA", ""))
         sessions = sorted((local / "Claude-Data").glob("claude_*/claude-code-sessions"))
@@ -73,15 +85,8 @@ def mtime(path: Path) -> float:
         return 0.0
 
 
-def last_entry_time(path: Path) -> float:
-    """The newest entry's own timestamp: the app rewrites old transcripts without adding work."""
-    try:
-        with path.open("rb") as handle:
-            handle.seek(max(0, path.stat().st_size - TAIL_BYTES))
-            tail = handle.read().decode("utf-8", errors="replace")
-    except OSError:
-        return 0.0
-    for line in reversed(tail.splitlines()):
+def newest_stamp(text: str) -> float | None:
+    for line in reversed(text.splitlines()):
         try:
             stamp = json.loads(line).get("timestamp")
         except (ValueError, AttributeError):
@@ -91,7 +96,27 @@ def last_entry_time(path: Path) -> float:
                 return datetime.fromisoformat(stamp).timestamp()
             except ValueError:
                 continue
-    return 0.0
+    return None
+
+
+def last_entry_time(path: Path) -> float:
+    """The newest entry's own timestamp: the app rewrites old transcripts without adding work.
+
+    Reads the last TAIL_BYTES, and further back while no entry there carries a timestamp
+    (a newest record longer than the tail is one partial line).
+    """
+    window = TAIL_BYTES
+    try:
+        size = path.stat().st_size
+        with path.open("rb") as handle:
+            while True:
+                handle.seek(max(0, size - window))
+                stamp = newest_stamp(handle.read().decode("utf-8", errors="replace"))
+                if stamp is not None or window >= size:
+                    return stamp or 0.0
+                window *= 4
+    except OSError:
+        return 0.0
 
 
 Record = tuple[str, frozenset[str], bool]
@@ -120,21 +145,36 @@ def parse_record(path: Path) -> Record | None:
     return local_id, cli_ids, bool(record.get("isArchived"))
 
 
+def record_files(root: Path):
+    """Each local_*.json under root with its stat, from the directory listing (no stat call per file on Windows)."""
+    folders = [root]
+    while folders:
+        try:
+            entries = list(os.scandir(folders.pop()))
+        except OSError:
+            continue
+        for entry in entries:
+            if entry.is_dir(follow_symlinks=False):
+                folders.append(Path(entry.path))
+            elif entry.name.startswith("local_") and entry.name.endswith(".json"):
+                try:
+                    yield Path(entry.path), entry.stat()
+                except OSError:
+                    continue
+
+
 def read_sessions(root: Path) -> list[Session]:
     found: list[Session] = []
     seen: dict[Path, tuple[tuple[int, int], Record | None]] = {}
-    for path in root.rglob("local_*.json"):
-        try:
-            stat = path.stat()
-        except OSError:
-            continue
+    for path, stat in record_files(root):
         key = (stat.st_mtime_ns, stat.st_size)
         cached = _records.get(path)
         if cached is None or cached[0] != key:
             try:
                 cached = (key, parse_record(path))
             except OSError:
-                continue
+                if cached is None:
+                    continue
         seen[path] = cached
         record = cached[1]
         if record is not None:
@@ -161,6 +201,22 @@ def index_children(root: Path) -> dict[str, list[Path]]:
     return index
 
 
+def subagent_logs(folder: Path) -> list[tuple[Path, float]]:
+    """Each agent-*.jsonl in folder with its mtime, from the directory listing."""
+    try:
+        entries = list(os.scandir(folder))
+    except OSError:
+        return []
+    logs = []
+    for entry in entries:
+        if entry.name.startswith("agent-") and entry.name.endswith(".jsonl"):
+            try:
+                logs.append((Path(entry.path), entry.stat().st_mtime))
+            except OSError:
+                continue
+    return logs
+
+
 def is_finished(meta: Path) -> bool:
     try:
         data = json.loads(meta.read_text(encoding="utf-8"))
@@ -181,8 +237,7 @@ def scan(roots: Roots, now: float, sessions: list[Session] | None = None) -> lis
                 if now - mtime(transcript) <= RECENT_SECONDS:
                     session.last_write = max(session.last_write, last_entry_time(transcript))
             for folder in projects.get(cli_id, []):
-                for log in (folder / "subagents").glob("agent-*.jsonl"):
-                    written = mtime(log)
+                for log, written in subagent_logs(folder / "subagents"):
                     if now - written > SUBAGENT_STALE_SECONDS:
                         continue
                     if not is_finished(log.with_name(log.name[: -len(".jsonl")] + ".meta.json")):

@@ -4,7 +4,8 @@ import type { Hook, Register } from 'claude-code'
 import type { Action, Armed, Bridge, LogLine, View } from '../types'
 
 const PANE = 'session-control'
-const TITLE = 'Session control'
+const COMMAND = 'session-control'
+const STATUS_TOOL = 'status'
 const POLL_MS = 5000
 const COMMAND_MS = 1000
 const CONFIRM_MS = 3000
@@ -15,11 +16,14 @@ const ACTIVITY_FRESH_MS = 15000
 const LEASE_MS = 5000
 const LEASE_STALE_MS = 15000
 const BAR_ALIVE_MS = 5000
+// How long a second writer has to overwrite lease.json before this session reads it back.
+const LEASE_SETTLE_MS = 300
+const WINDOW_RETRY_MS = 60000
 
 // list_sessions answers about 730 characters per session; past the tool-output cap the
 // app replaces the whole list with an "exceeds maximum allowed tokens" error (measured
-// 2026-11-29: limit 200 gave 73,459 characters and that error). The list is newest first,
-// so a running session is always near its top.
+// 2026-11-29: limit 200 gave 73,459 characters and that error). Sessions past the first
+// LIST_LIMIT rows are reached only through the scan's records (findWorking).
 const LIST_LIMIT = 50
 
 const LIST = 'mcp__ccd_session_mgmt__list_sessions'
@@ -60,13 +64,23 @@ type SessionRow = {
 
 type Outcome = { done: string[]; failed: string[] }
 
-type Activity = { sessionId: string; cliIds: string[]; subagents: number; reasons: string[] }
+type Activity = { sessionId: string; cliIds: string[]; subagents: number; tasks?: number; reasons: string[] }
 
-type Working = { ids: string[]; turns: Set<string>; inScope: (id: string) => boolean; subagents: number; isScanned: boolean }
+type ScannedSession = { sessionId: string; cliIds: string[] }
+
+/** busy: in a turn, or running subagents or background tasks (not only a recent transcript). */
+type Working = {
+  ids: string[]
+  turns: Set<string>
+  busy: Set<string>
+  inScope: (id: string) => boolean
+  subagents: number
+  isScanned: boolean
+}
 
 const timers: { ticker?: Timer; commands?: Timer; disarm?: Timer; lease?: Timer } = {}
-const lastAction: { startedAt?: number; endedAt?: number } = {}
-const bridge: { dir?: string; isWindowStarted?: boolean } = {}
+const lastAction: { startedAt?: number; endedAt?: number; isRunning?: boolean } = {}
+const bridge: { dir?: string; isWindowStarted?: boolean; failedAt?: number } = {}
 
 function pauseText(id: string): string {
   return [
@@ -105,6 +119,14 @@ function clockText(at: number): string {
 
 function ids(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((x): x is string => typeof x === 'string') : []
+}
+
+function shortId(id: string): string {
+  return id.replace(/^local_/, '').slice(0, 8)
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 function message(err: unknown): string {
@@ -147,14 +169,22 @@ async function writeBridge($: Api): Promise<void> {
   await $.fs.write(`${bridge.dir}/status.json`, JSON.stringify(status))
 }
 
-async function readScope($: Api): Promise<string | undefined> {
+/** config.json's settings; undefined when there is no file; throws when it is not a JSON object. */
+async function readConfig($: Api): Promise<Record<string, unknown> | undefined> {
   if (bridge.dir === undefined || !(await $.fs.exists(`${bridge.dir}/config.json`))) return undefined
-  let group: unknown
+  let config: unknown
   try {
-    group = JSON.parse(String(await $.fs.read(`${bridge.dir}/config.json`))).group
+    config = JSON.parse(String(await $.fs.read(`${bridge.dir}/config.json`)))
   } catch (err) {
     throw new Error(`config.json: ${message(err)}`)
   }
+  if (!isObject(config)) throw new Error('config.json: not a JSON object')
+
+  return config
+}
+
+async function readScope($: Api): Promise<string | undefined> {
+  const group = (await readConfig($))?.group
   if (group === undefined || group === '') return undefined
   if (typeof group !== 'string') throw new Error('config.json: "group" is not a string')
 
@@ -176,16 +206,18 @@ async function listSessions($: Api, group: string | undefined): Promise<SessionR
   return rows.filter((r): r is SessionRow => typeof r?.sessionId === 'string' && !r.isArchived)
 }
 
-async function sendOrThrow($: Api, sessionId: string, text: string): Promise<void> {
-  const out = await $.tool.call({ tool: SEND, session_id: sessionId, message: text })
+async function callOrThrow($: Api, request: Parameters<Api['tool']['call']>[0], failure: string): Promise<void> {
+  const out = await $.tool.call(request)
   if ('deny' in out && out.deny) throw new Error(out.deny)
-  if (out.isError === true) throw new Error(out.text ?? 'send_message failed')
+  if (out.isError === true) throw new Error(out.text ?? failure)
+}
+
+async function sendOrThrow($: Api, sessionId: string, text: string): Promise<void> {
+  await callOrThrow($, { tool: SEND, session_id: sessionId, message: text }, 'send_message failed')
 }
 
 async function stopOrThrow($: Api, sessionId: string): Promise<void> {
-  const out = await $.tool.call({ tool: STOP, session_id: sessionId })
-  if ('deny' in out && out.deny) throw new Error(out.deny)
-  if (out.isError === true) throw new Error(out.text ?? 'stop_session failed')
+  await callOrThrow($, { tool: STOP, session_id: sessionId }, 'stop_session failed')
 }
 
 type Scanned = { list: Activity[]; isFresh: boolean; known?: Map<string, string[]> }
@@ -196,10 +228,10 @@ async function readActivity($: Api): Promise<Scanned> {
   try {
     const raw = JSON.parse(String(await $.fs.read(`${bridge.dir}/activity.json`)))
     const isFresh = (await $.clock.now()) - Number(raw.scannedAt ?? 0) <= ACTIVITY_FRESH_MS
-    const isEntry = (a: Activity) => typeof a?.sessionId === 'string' && Array.isArray(a.cliIds)
+    const isEntry = (a: ScannedSession) => typeof a?.sessionId === 'string' && Array.isArray(a.cliIds)
     const list: Activity[] = Array.isArray(raw.working) ? raw.working.filter(isEntry) : []
     const known = isFresh && Array.isArray(raw.sessions)
-      ? new Map<string, string[]>(raw.sessions.filter(isEntry).map((a: Activity) => [a.sessionId, a.cliIds]))
+      ? new Map<string, string[]>(raw.sessions.filter(isEntry).map((a: ScannedSession) => [a.sessionId, a.cliIds]))
       : undefined
 
     return { list: isFresh ? list : [], isFresh, known }
@@ -218,12 +250,14 @@ async function findWorking($: Api): Promise<Working> {
   // records name every other unarchived session.
   const isScannedOther = (id: string) => activity.known?.get(id)?.includes(me) === false
   const inScope = (id: string) => listed.has(id) || (group === undefined && isScannedOther(id))
-  const turns = new Set(rows.filter(r => r.isRunning).map(r => r.sessionId))
+  const turns = new Set(rows.filter(r => r.isRunning === true).map(r => r.sessionId))
   const others = activity.list.filter(a => !a.cliIds.includes(me) && inScope(a.sessionId))
-  const ids = [...new Set([...turns, ...others.map(a => a.sessionId)])]
+  const working = [...new Set([...turns, ...others.map(a => a.sessionId)])]
+  const background = others.filter(a => (Number(a.subagents) || 0) > 0 || (Number(a.tasks) || 0) > 0)
+  const busy = new Set([...turns, ...background.map(a => a.sessionId)])
   const subagents = others.reduce((n, a) => n + (Number(a.subagents) || 0), 0)
 
-  return { ids, turns, inScope, subagents, isScanned: activity.isFresh }
+  return { ids: working, turns, busy, inScope, subagents, isScanned: activity.isFresh }
 }
 
 async function resumeTargets($: Api): Promise<Set<string>> {
@@ -268,7 +302,7 @@ async function eachSession($: Api, targets: string[], kind: Action, turns: Set<s
       } else await sendOrThrow($, id, kind === 'pause' ? pauseText(id) : resumeText(id))
       outcome.done.push(id)
     } catch (err) {
-      outcome.failed.push(`${id.slice(6, 14)}: ${message(err)}`)
+      outcome.failed.push(`${shortId(id)}: ${message(err)}`)
     }
   }
 
@@ -285,7 +319,7 @@ async function doPause($: Api): Promise<string> {
 
 async function doResume($: Api): Promise<string> {
   const working = await findWorking($)
-  const running = new Set(working.ids)
+  const running = working.busy
   const all = [...(await resumeTargets($))].filter(id => working.inScope(id))
   const outcome = await eachSession($, all.filter(id => !running.has(id)), 'resume')
   const resumed = new Set(outcome.done)
@@ -310,16 +344,18 @@ async function act($: Api, name: Action): Promise<string> {
 }
 
 async function runAction($: Api, name: Action): Promise<void> {
-  if ((await read($, view)).busy !== null) return
-  await update($, view, v => ({ ...v, busy: name, armed: null }))
-  lastAction.startedAt = await $.clock.now()
-  await writeBridge($)
+  if (lastAction.isRunning === true) return
+  lastAction.isRunning = true
   try {
+    lastAction.startedAt = await $.clock.now()
+    await update($, view, v => ({ ...v, busy: name, armed: null }))
+    await writeBridge($)
     await addLog($, await act($, name))
   } catch (err) {
     await addLog($, `${name} failed: ${message(err)}`)
   } finally {
     lastAction.endedAt = await $.clock.now()
+    lastAction.isRunning = false
     await update($, view, v => ({ ...v, busy: null }))
     await poll($)
   }
@@ -344,22 +380,29 @@ async function checkCommand($: Api): Promise<void> {
   if (bridge.dir === undefined) return
   const path = `${bridge.dir}/command.json`
   if (!(await $.fs.exists(path))) return
-  let command: { id?: unknown; action?: unknown; at?: unknown }
+  let command: unknown
   try {
     command = JSON.parse(String(await $.fs.read(path)))
   } catch {
     return
   }
+  if (!isObject(command)) return
   if ((await readLease($))?.sessionId !== (await $.session.id())) return
   const id = typeof command.id === 'string' ? command.id : ''
   if (id === '' || id === (await $.store.get(KEY_LAST_COMMAND))) return
-  if ((await read($, view)).busy !== null) return
+  if (lastAction.isRunning === true) return
   await $.store.set(KEY_LAST_COMMAND, id)
   const at = typeof command.at === 'number' ? command.at : 0
   // A command written while an action ran has waited for it: its age counts from the end.
   const isWaiting = lastAction.startedAt !== undefined && lastAction.endedAt !== undefined && at >= lastAction.startedAt
   const since = isWaiting ? Math.max(at, lastAction.endedAt ?? at) : at
-  if (!isAction(command.action) || (await $.clock.now()) - since > COMMAND_TTL_MS) return
+  if (!isAction(command.action)) return
+  const age = (await $.clock.now()) - since
+  if (age > COMMAND_TTL_MS) {
+    await addLog($, `${command.action} from the bar ignored: pressed ${Math.round(age / 1000)} s ago`)
+
+    return
+  }
   await runAction($, command.action)
 }
 
@@ -381,6 +424,12 @@ async function followWindow(
   }
 }
 
+async function windowFailed($: Api, text: string): Promise<void> {
+  bridge.failedAt = await $.clock.now()
+  bridge.isWindowStarted = false
+  await addLog($, `${text}; trying again in ${WINDOW_RETRY_MS / 1000} s`)
+}
+
 async function isBarAlive($: Api): Promise<boolean> {
   if (bridge.dir === undefined || !(await $.fs.exists(`${bridge.dir}/bar.json`))) return false
   try {
@@ -393,10 +442,17 @@ async function isBarAlive($: Api): Promise<boolean> {
 }
 
 async function startWindow($: Api): Promise<void> {
-  if (bridge.dir === undefined || bridge.isWindowStarted === true || (await isBarAlive($))) return
+  if (bridge.dir === undefined || bridge.isWindowStarted === true) return
   bridge.isWindowStarted = true
+  const isWaiting = bridge.failedAt !== undefined && (await $.clock.now()) - bridge.failedAt < WINDOW_RETRY_MS
+  if (isWaiting || (await isBarAlive($))) {
+    bridge.isWindowStarted = false
+
+    return
+  }
   const fallback = (await $.env.get('OS')) === 'Windows_NT' ? 'pythonw' : 'python3'
-  const python = String((await $.store.get('python')) ?? fallback)
+  const named = await readConfig($).then(c => c?.python, () => undefined)
+  const python = typeof named === 'string' && named !== '' ? named : fallback
   const child = $.process.spawn({ argv: [python, `${$.plugin.root}/window/titlebar.pyw`, bridge.dir] })[
     Symbol.asyncIterator
   ]() as WindowStream
@@ -404,13 +460,12 @@ async function startWindow($: Api): Promise<void> {
   try {
     first = await child.next()
   } catch (err) {
-    bridge.isWindowStarted = false
-    await addLog($, `window did not start: ${message(err)}`)
+    await windowFailed($, `window did not start: ${message(err)}`)
 
     return
   }
   if (first.done === true) {
-    bridge.isWindowStarted = false
+    await windowFailed($, 'window ended as it started')
 
     return
   }
@@ -439,8 +494,9 @@ async function writeLease($: Api, me: string): Promise<void> {
   await $.fs.write(`${bridge.dir}/lease.json`, JSON.stringify({ sessionId: me, heartbeatAt: await $.clock.now() }))
 }
 
-async function tryLead($: Api, isForced = false): Promise<void> {
-  if (bridge.dir === undefined) return
+/** Whether this session holds the lease afterwards. */
+async function tryLead($: Api, isForced = false): Promise<boolean> {
+  if (bridge.dir === undefined) return false
   const me = await $.session.id()
   const lease = await readLease($)
   const now = await $.clock.now()
@@ -448,20 +504,22 @@ async function tryLead($: Api, isForced = false): Promise<void> {
     await writeLease($, me)
     if (timers.ticker === undefined) await becomeController($)
 
-    return
+    return true
   }
   const isFree = lease === undefined || now - lease.heartbeatAt > LEASE_STALE_MS
   if (!isFree && !isForced) {
     if (timers.ticker !== undefined) await stepDown($)
 
-    return
+    return false
   }
   await writeLease($, me)
-  await $.clock.sleep(300)
-  if ((await readLease($))?.sessionId !== me) return
+  await $.clock.sleep(LEASE_SETTLE_MS)
+  if ((await readLease($))?.sessionId !== me) return false
   await addLog($, isForced ? 'controller: taken by /session-control' : 'controller: this session')
   await noteCrash($)
   await becomeController($)
+
+  return true
 }
 
 async function stepDown($: Api): Promise<void> {
@@ -501,11 +559,11 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     await $.command.register({
-      name: 'session-control',
+      name: COMMAND,
       description: 'Make this session the controller of the Pause / Resume / Stop bar',
     })
     await $.tool.register({
-      name: 'status',
+      name: STATUS_TOOL,
       description: 'Session control diagnostics: runs one poll of the other sessions now and returns the bar state and the last error.',
     })
     await findBridge($)
@@ -518,7 +576,7 @@ export const register: Register = on => {
     return started
   })
 
-  on('tool.call', { tool: 'mcp__session-control__status' }, async $ => {
+  on('tool.call', { tool: `mcp__${PANE}__${STATUS_TOOL}` }, async $ => {
     await poll($)
 
     return {
@@ -532,11 +590,12 @@ export const register: Register = on => {
     }
   })
 
-  on('command.run', { command: 'session-control' }, async $ => {
+  on('command.run', { command: COMMAND }, async $ => {
     await findBridge($)
-    await tryLead($, true)
+    if (bridge.dir === undefined) return { text: 'Neither USERPROFILE nor HOME is set, so there is no ~/.claude/session-control folder for the bar.' }
+    if (await tryLead($, true)) return { text: 'This session now controls the others. The bar sits in the title bar.' }
 
-    return { text: 'This session now controls the others. The bar sits in the title bar.' }
+    return { text: 'Another session wrote the lease at the same moment and kept control; run /session-control again.' }
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
