@@ -221,6 +221,23 @@ class ScanTest(unittest.TestCase):
                          [("local_a", ["cli-a"]), ("local_idle", ["cli-idle"])])
         self.assertEqual([w["sessionId"] for w in out["working"]], ["local_a"])
 
+    def test_a_waiting_input_file_is_not_a_second_record(self) -> None:
+        """Invariant: each session is reported once, from its record, with its transcript ids.
+
+        The app keeps a file of the same name in a waiting-input folder below the records
+        (keys cleanShutdown, entries, savedAt, sessionId and v; seen 2026-11-29). Read as a
+        record it lists the session a second time with no transcript ids, and the mod, which
+        keeps the last entry per id, could no longer tell the controller from another session
+        (the bar log: "refusing to send a message to the current session").
+        """
+        self.layout.session("local_me", "cli-me")
+        waiting = self.layout.roots.sessions / "a" / "b" / "waiting-input"
+        waiting.mkdir()
+        draft = {"cleanShutdown": True, "entries": [], "savedAt": 1, "sessionId": "local_me", "v": 1}
+        (waiting / "local_me.json").write_text(json.dumps(draft))
+        out = activity.report(self.layout.roots, NOW)
+        self.assertEqual([(s["sessionId"], s["cliIds"]) for s in out["sessions"]], [("local_me", ["cli-me"])])
+
     def test_a_newest_record_longer_than_the_tail_still_counts(self) -> None:
         """Invariant: a transcript whose newest record is longer than TAIL_BYTES still dates its last entry.
 

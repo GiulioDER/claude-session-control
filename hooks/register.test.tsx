@@ -35,6 +35,11 @@ type Call = { tool: string; session_id?: string; message?: string; limit?: numbe
 type Body = Extract<Parameters<typeof test>[1], (...args: never[]) => unknown>
 
 const NOW = 1_700_000_000_000
+
+// The controller's own desktop id in these fixtures, and the app's answer when a session
+// tool names the calling session (seen in the bar log on 2026-11-29).
+const SELF_ID = 'local_me'
+const REFUSE_SELF = 'refusing to send a message to the current session'
 const BRIDGE = 'C:/h/.claude/session-control'
 
 // The engine hands fs hooks Windows paths with backslashes; the fixture keys them one way.
@@ -88,6 +93,9 @@ function engine(on: Parameters<Body>[1], sessions: Row[], failFor: string[] = []
 
       return { result: {}, text }
     }
+    if (call.session_id === SELF_ID && !call.tool.endsWith('list_sessions')) {
+      return { result: {}, text: `Message not delivered: ${REFUSE_SELF}`, isError: true }
+    }
     if (call.session_id !== undefined && failFor.includes(call.session_id)) {
       return { result: {}, text: 'Error: session is not reachable', isError: true }
     }
@@ -125,6 +133,19 @@ function engine(on: Parameters<Body>[1], sessions: Row[], failFor: string[] = []
     timers.isOver = true
     for (const release of held.splice(0)) release()
   }
+  const submits: string[] = []
+  const aborts: string[] = []
+  on('prompt.submit', (_, e) => {
+    submits.push(e.text)
+
+    return { text: e.text }
+  })
+  on('turn.abort', (_, e) => {
+    aborts.push(e.turnId)
+
+    return { value: undefined }
+  })
+  on('turn.start', (_, e) => e)
   on('session.id', () => ({ value: 'cli-me' }))
   on('env.get', (_, e) => ({ value: e.name === 'OS' ? system.os : system.home }))
   on('fs.exists', (_, e) => {
@@ -163,7 +184,7 @@ function engine(on: Parameters<Body>[1], sessions: Row[], failFor: string[] = []
     return { value: { code: 0, signal: null } }
   })
 
-  return { calls, store, files, spawns, stopTimers }
+  return { calls, store, files, spawns, stopTimers, submits, aborts }
 }
 
 const sentTo = (calls: Call[], tool: string) => calls.filter(c => c.tool.endsWith(tool)).map(c => c.session_id)
@@ -296,17 +317,20 @@ const SELF = { sessionId: 'local_me', cliIds: ['cli-me'], subagents: 0, reasons:
  * adds nobody.
  * Red proof 2026-11-29: findWorking without the activity merge (turns only) fails with
  * nothing paused; without the ACTIVITY_FRESH_MS check the stale test pauses local_c.
- * Against main at ef24f07 (the controller left out by design) it fails on
- * `toEqual(['local_c', 'local_me'])` with ['local_c'].
+ * Against register.tsx at e52a10e it fails on `toEqual(['local_c'])` with local_me sent a
+ * message the app refuses for the calling session.
  */
 test('a session busy only with subagents is paused, and so is this one', async ($, on) => {
   const sessions = fixture().map(s => ({ ...s, isRunning: false }))
-  const { calls, files } = engine(on, sessions)
+  const { calls, files, submits } = engine(on, sessions)
   await asController($, files, { scannedAt: NOW, working: [SELF, BACKGROUND] })
   const ui = await $.ui.mount(PANE)
 
   await ui.press({ key: 'pause' })
-  expect(sentTo(calls, 'send_message')).toEqual(['local_c', 'local_me'])
+  expect(sentTo(calls, 'send_message')).toEqual(['local_c'])
+  expect(submits).toHaveLength(1)
+  expect(submits[0]).toContain('~/.claude/handoff/local_me.md')
+  expect((await ui.find({ type: 'Text', text: /paused/ }))?.text).not.toContain('failed')
   expect((await ui.find({ type: 'Text', text: /subagents/ }))?.text).toBe('working, 2 subagents')
   await ui.unmount()
 })
@@ -650,11 +674,12 @@ test('a session past the listed page is paused and resumed alike', async ($, on)
  * deleted since), however many sessions are open, and does reach the controller's own.
  * Red proof 2026-11-29 against the pass-2 snapshot of register.tsx (the FA-1-1 repair):
  * fails with local_gone messaged too, because a cut page put every stored id in scope
- * (FA-2-1). Against main at ef24f07 it fails with ['local_1'], the controller left out.
+ * (FA-2-1). Against register.tsx at e52a10e it fails on `toEqual(['local_1'])` with
+ * local_me sent a message the app refuses (the Resume the user saw fail on 2026-11-29).
  */
 test('Resume skips stored sessions that are gone and reaches this one', async ($, on) => {
   const page = Array.from({ length: 55 }, (_, i) => ({ sessionId: `local_${i}`, title: String(i), isArchived: false, isRunning: false }))
-  const { calls, files, store } = engine(on, page)
+  const { calls, files, store, submits } = engine(on, page)
   store.set('paused', ['local_1', 'local_gone', 'local_me'])
   const sessions = [{ sessionId: 'local_1', cliIds: ['cli-1'] }, { sessionId: 'local_me', cliIds: ['cli-me'] }]
   await asController($, files, { scannedAt: NOW, working: [], sessions })
@@ -662,7 +687,10 @@ test('Resume skips stored sessions that are gone and reaches this one', async ($
 
   calls.length = 0
   await ui.press({ key: 'resume' })
-  expect(sentTo(calls, 'send_message')).toEqual(['local_1', 'local_me'])
+  expect(sentTo(calls, 'send_message')).toEqual(['local_1'])
+  expect(submits).toHaveLength(1)
+  expect(submits[0]).toContain('RESUME')
+  expect(store.get('paused')).toEqual(['local_gone'])
   await ui.unmount()
 })
 
@@ -839,20 +867,28 @@ test('/session-control says when there is no home folder', async ($, on) => {
 })
 
 /**
- * Invariant: Stop tells the controller's own session to stop its work too, after the others;
- * it is not interrupted with stop_session (the list never shows it as in a turn).
- * Red proof 2026-11-29 against main at ef24f07: fails on `toEqual(['local_a', 'local_c', 'local_me'])`
- * with local_me missing, because the controller left itself out by design.
+ * Invariant: Stop reaches the controller's own session too, after the others, through its own
+ * prompt and by ending its own running turn, never through session tools the app refuses
+ * for the calling session; a subagent's turn is not taken for the session's own.
+ * Red proof 2026-11-29 against register.tsx at e52a10e: fails on `toEqual(['local_a', 'local_c'])`
+ * with local_me messaged and refused ("refusing to send a message to the current session").
+ * Mutation 2026-11-29: the turn.start hook without its agentId check fails on
+ * `toEqual(['turn-own'])` with ['turn-sub'].
  */
 test('Stop reaches this session too, last', async ($, on) => {
   const sessions = fixture().map(s => ({ ...s, isRunning: s.sessionId === 'local_a' }))
-  const { calls, files } = engine(on, sessions)
+  const { calls, files, submits, aborts } = engine(on, sessions)
   await asController($, files, { scannedAt: NOW, working: [SELF, BACKGROUND] })
+  await $.turn.start({ text: 'working', turnId: 'turn-own' })
+  await $.turn.start({ text: 'subagent', turnId: 'turn-sub', agentId: 'agent-1' })
   const ui = await $.ui.mount(PANE)
 
   await ui.press({ key: 'stop' })
   await ui.press({ key: 'stop' })
   expect(sentTo(calls, 'stop_session')).toEqual(['local_a'])
-  expect(sentTo(calls, 'send_message')).toEqual(['local_a', 'local_c', 'local_me'])
+  expect(sentTo(calls, 'send_message')).toEqual(['local_a', 'local_c'])
+  expect(aborts).toEqual(['turn-own'])
+  expect(submits).toHaveLength(1)
+  expect(submits[0]).toContain('STOP')
   await ui.unmount()
 })
