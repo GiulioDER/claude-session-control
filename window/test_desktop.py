@@ -16,6 +16,7 @@ Red proof, recorded 2026-11-29 on a scratch copy of desktop.py:
 
 from __future__ import annotations
 
+import re
 import sys
 import tempfile
 import unittest
@@ -25,7 +26,9 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 import activity  # noqa: E402 the path line above makes the sibling module importable
 from desktop import (  # noqa: E402 same reason
+    Desktop,
     MacDesktop,
+    WindowsDesktop,
     Rect,
     config_number,
     run_command,
@@ -209,6 +212,24 @@ class RunCommandTest(unittest.TestCase):
         except OSError as err:
             self.fail(f"run_command raised: {err}")
         self.assertEqual(answer, "")
+
+
+class DesktopContractTest(unittest.TestCase):
+    def test_the_bar_uses_only_what_both_desktops_provide(self) -> None:
+        """Invariant: every desktop member the bar calls is in Desktop, and both classes have it,
+        so a call added for Windows alone cannot pass the Windows tests and break the macOS bar.
+
+        Mutation 2026-11-30: Bar.sample_background calling self.desktop.pixel (a Windows-only
+        helper) fails on `assertEqual(used - members, set())` with {'pixel'}; MacDesktop without
+        is_hidden fails on `assertEqual(missing, [])` with ('MacDesktop', 'is_hidden').
+        """
+        members = set(Desktop.__annotations__) | {n for n in vars(Desktop) if not n.startswith("_")}
+        bar = Path(__file__).with_name("titlebar.pyw").read_text(encoding="utf-8")
+        used = set(re.findall(r"self\.desktop\.(\w+)", bar))
+        self.assertEqual(used - members, set())
+        missing = [(cls.__name__, name) for cls in (WindowsDesktop, MacDesktop) for name in sorted(members)
+                   if name not in vars(cls)]
+        self.assertEqual(missing, [])
 
 
 if __name__ == "__main__":

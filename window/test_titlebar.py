@@ -362,30 +362,25 @@ class StatusTest(unittest.TestCase):
 
 class VersionTest(unittest.TestCase):
     def test_older_python_is_refused_with_a_message(self) -> None:
-        """Invariant: under Python older than 3.11 the bar exits at once and says why.
+        """Invariant: under Python older than 3.11 the bar exits with code 2 and says why, before
+        it imports anything that older Pythons cannot load.
 
-        Red proof 2026-11-29 against the pre-fix titlebar.pyw (snapshot of 48ae74c): fails on
-        `assertEqual(code, 2)` with 0, because main() ran on (the stub desktop's lock then
-        refused it), and on 3.10 the scanner silently dropped every transcript timestamp.
+        On 3.8 `import activity` raises TypeError (activity.py subscripts the builtin tuple at
+        module level), so the run below makes that import fail and reports 3.8.
+        Red proof 2026-11-30 against titlebar.pyw at 1bd728b: fails on `assertEqual(run.returncode, 2)`
+        with 1 and a traceback, because the version check sat in main(), after the imports.
         """
-        class Desktop:
-            def prepare(self) -> None:
-                return None
-
-            def lock(self, _folder: Path) -> bool:
-                return False
-
-        err = io.StringIO()
-        with tempfile.TemporaryDirectory() as tmp:
-            fake = types.SimpleNamespace(version_info=(3, 10, 11), argv=["titlebar.pyw", tmp], stderr=err)
-            real_sys, real_choose = titlebar.sys, titlebar.choose_desktop
-            titlebar.sys, titlebar.choose_desktop = fake, Desktop
-            try:
-                code = titlebar.main()
-            finally:
-                titlebar.sys, titlebar.choose_desktop = real_sys, real_choose
-        self.assertEqual(code, 2)
-        self.assertIn("3.11", err.getvalue())
+        script = Path(__file__).with_name("titlebar.pyw")
+        probe = "; ".join([
+            "import runpy, sys",
+            "sys.version_info = (3, 8, 18)",
+            "sys.modules['activity'] = None",
+            f"sys.argv = [{str(script)!r}, 'unused']",
+            f"runpy.run_path({str(script)!r}, run_name='__main__')",
+        ])
+        run = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=30)
+        self.assertEqual(run.returncode, 2, run.stderr)
+        self.assertIn("needs Python 3.11 or newer, not 3.8", run.stderr)
 
 
 if __name__ == "__main__":

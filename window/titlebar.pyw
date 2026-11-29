@@ -17,8 +17,13 @@ import uuid
 from pathlib import Path
 from tkinter import font as tkfont
 
-import activity
-from desktop import choose_desktop, config_number, replace
+# Before the sibling imports: on Python 3.8 importing activity already raises TypeError.
+if sys.version_info < (3, 11):
+    print(f"SessionControl's bar needs Python 3.11 or newer, not {sys.version_info[0]}.{sys.version_info[1]}", file=sys.stderr)
+    sys.exit(2)
+
+import activity  # noqa: E402 the version check above must run before this import
+from desktop import Desktop, choose_desktop, config_number, replace  # noqa: E402 as above
 
 BG = "#191919"
 BORDER = "#303030"
@@ -97,6 +102,7 @@ GRAPHITE = ("#3a3a39", "#262625", "#4d4d4b", TEXT)
 GRAPHITE_HOVER = ("#454543", "#2d2d2c", "#5c5c59", "#ffffff")
 LIGHT_MUTED = "#5f5e5b"
 LIGHT_TEXT = "#1f1e1d"
+LIGHT_BORDER = "#c9c8c4"
 BG_SAMPLE_SECONDS = 2.0
 KEY_WIDTH = 34
 KEY_HEIGHT = 24
@@ -132,9 +138,9 @@ def in_triangle(x: float, y: float, a, b, c) -> bool:
     return not ((d1 < 0 or d2 < 0 or d3 < 0) and (d1 > 0 or d2 > 0 or d3 > 0))
 
 
-def raster(width: float, height: float, scale: int, sample) -> tk.PhotoImage:
-    """Draw a sample(x, y) -> (r, g, b) function at `scale`, averaged over a supersample grid."""
-    w, h, n = round(width * scale), round(height * scale), SUPERSAMPLE
+def raster(width: float, height: float, sample) -> tk.PhotoImage:
+    """Draw a sample(x, y) -> (r, g, b) function, averaged over a supersample grid."""
+    w, h, n = round(width), round(height), SUPERSAMPLE
     image = tk.PhotoImage(width=w, height=h)
     rows = []
     for j in range(h):
@@ -142,9 +148,9 @@ def raster(width: float, height: float, scale: int, sample) -> tk.PhotoImage:
         for i in range(w):
             r = g = b = 0
             for sy in range(n):
-                y = (j + (sy + 0.5) / n) / scale
+                y = j + (sy + 0.5) / n
                 for sx in range(n):
-                    pr, pg, pb = sample((i + (sx + 0.5) / n) / scale, y)
+                    pr, pg, pb = sample(i + (sx + 0.5) / n, y)
                     r, g, b = r + pr, g + pg, b + pb
             k = n * n
             row.append(f"#{r // k:02x}{g // k:02x}{b // k:02x}")
@@ -153,7 +159,7 @@ def raster(width: float, height: float, scale: int, sample) -> tk.PhotoImage:
     return image
 
 
-def key_image(symbol: str, colors: tuple[str, str, str, str], sunk: bool, scale: int, bg: str) -> tk.PhotoImage:
+def key_image(symbol: str, colors: tuple[str, str, str, str], sunk: bool, bg: str) -> tk.PhotoImage:
     top_color, bottom_color, edge, ink = colors
     top_rgb, bottom_rgb = rgb(top_color), rgb(bottom_color)
     edge_rgb, ink_rgb = rgb(edge), rgb(ink)
@@ -184,26 +190,25 @@ def key_image(symbol: str, colors: tuple[str, str, str, str], sunk: bool, scale:
             return shadow_rgb
         return bg_rgb
 
-    return raster(KEY_WIDTH, KEY_HEIGHT + KEY_DEPTH, scale, sample)
+    return raster(KEY_WIDTH, KEY_HEIGHT + KEY_DEPTH, sample)
 
 
-def dot_image(color: str, scale: int, bg: str) -> tk.PhotoImage:
+def dot_image(color: str, bg: str) -> tk.PhotoImage:
     dot_rgb, bg_rgb, r = rgb(color), rgb(bg), DOT_SIZE / 2
 
     def sample(x: float, y: float) -> tuple[int, int, int]:
         return dot_rgb if (x - r) ** 2 + (y - r) ** 2 <= (r - 0.5) ** 2 else bg_rgb
 
-    return raster(DOT_SIZE, DOT_SIZE, scale, sample)
+    return raster(DOT_SIZE, DOT_SIZE, sample)
 
 
 class Key:
-    """A piano key from an old portable cassette player, drawn smooth at any scale."""
+    """A piano key from an old portable cassette player, drawn smooth."""
 
-    def __init__(self, key: str, symbol: str, x: int, scale: int) -> None:
+    def __init__(self, key: str, symbol: str, x: int) -> None:
         self.key = key
         self.symbol = symbol
-        self.scale = scale
-        self.x = x * scale
+        self.x = x
         self.is_hover = False
         self.is_down = False
         self.images: dict[tuple, tk.PhotoImage] = {}
@@ -215,12 +220,12 @@ class Key:
         colors, sunk = self.colors(), self.is_down
         state = (colors, sunk, bg)
         if state not in self.images:
-            self.images[state] = key_image(self.symbol, colors, sunk, self.scale, bg)
-        y = (BAR_HEIGHT - KEY_HEIGHT - KEY_DEPTH) * self.scale // 2
+            self.images[state] = key_image(self.symbol, colors, sunk, bg)
+        y = (BAR_HEIGHT - KEY_HEIGHT - KEY_DEPTH) // 2
         canvas.create_image(self.x, y, image=self.images[state], anchor="nw")
 
     def contains(self, x: int) -> bool:
-        return self.x <= x <= self.x + KEY_WIDTH * self.scale
+        return self.x <= x <= self.x + KEY_WIDTH
 
 
 def is_light(color: str) -> bool:
@@ -237,18 +242,17 @@ def fit(text: str, f: tkfont.Font, width: int) -> str:
 
 
 class Bar:
-    def __init__(self, folder: Path, scale: int = 1, desktop=None) -> None:
+    def __init__(self, folder: Path, desktop: Desktop | None = None) -> None:
         self.folder = folder
-        self.scale = scale
         self.desktop = desktop if desktop is not None else choose_desktop()
         self.status_path = folder / "status.json"
         self.root = tk.Tk()
         self.root.overrideredirect(True)
         self.root.configure(bg=BG)
         self.root.withdraw()
-        self.font = tkfont.Font(family=self.desktop.font_family, size=9 * scale)
+        self.font = tkfont.Font(family=self.desktop.font_family, size=9)
         self.canvas = tk.Canvas(
-            self.root, width=BAR_WIDTH * scale, height=BAR_HEIGHT * scale, bg=BG, highlightthickness=0, bd=0
+            self.root, width=BAR_WIDTH, height=BAR_HEIGHT, bg=BG, highlightthickness=0, bd=0
         )
         self.canvas.pack(fill="both", expand=True)
         self.canvas.bind("<Motion>", self.on_motion)
@@ -274,9 +278,9 @@ class Bar:
         self.dots: dict[str, tk.PhotoImage] = {}
         step = KEY_WIDTH + KEY_GAP
         self.pills = {
-            "resume": Key("resume", "play", KEYS_LEFT, scale),
-            "pause": Key("pause", "pause", KEYS_LEFT + step, scale),
-            "stop": Key("stop", "stop", KEYS_LEFT + 2 * step, scale),
+            "resume": Key("resume", "play", KEYS_LEFT),
+            "pause": Key("pause", "pause", KEYS_LEFT + step),
+            "stop": Key("stop", "stop", KEYS_LEFT + 2 * step),
         }
 
     def pill_at(self, x: int) -> Key | None:
@@ -293,7 +297,7 @@ class Bar:
         self.set_hover(self.pill_at(event.x))
 
     def on_down(self, event: tk.Event) -> None:
-        if event.x <= HEAD_RIGHT * self.scale:
+        if event.x <= HEAD_RIGHT:
             self.toggle_log()
             return
         pill = self.pill_at(event.x)
@@ -326,16 +330,29 @@ class Bar:
         self.sent_at = time.time()
         self.redraw()
 
-    def open_confirm(self) -> None:
-        if self.confirm_window is not None:
-            return
-        light = is_light(self.bg)
-        text, border = (LIGHT_TEXT, "#c9c8c4") if light else (TEXT, BORDER)
+    def popup(self, padx: int, pady: int) -> tuple[tk.Toplevel, tk.Frame, str]:
+        """A borderless box in the bar's colours: the window, its inner frame and the text colour."""
+        text, border = (LIGHT_TEXT, LIGHT_BORDER) if is_light(self.bg) else (TEXT, BORDER)
         top = tk.Toplevel(self.root)
         top.overrideredirect(True)
         top.configure(bg=border)
-        inner = tk.Frame(top, bg=self.bg, padx=14, pady=10)
+        inner = tk.Frame(top, bg=self.bg, padx=padx, pady=pady)
         inner.pack(padx=1, pady=1)
+        return top, inner, text
+
+    def show_below(self, top: tk.Toplevel, align_right: bool) -> None:
+        """Place a popup 4 px under the bar, at its left or right edge, kept with the Claude window."""
+        top.update_idletasks()
+        x = self.root.winfo_x() + (self.root.winfo_width() - top.winfo_reqwidth() if align_right else 0)
+        top.geometry(f"+{x}+{self.root.winfo_y() + BAR_HEIGHT + 4}")
+        top.update_idletasks()
+        if self.owner is not None:
+            self.desktop.attach(top, self.owner)
+
+    def open_confirm(self) -> None:
+        if self.confirm_window is not None:
+            return
+        top, inner, text = self.popup(14, 10)
         working = int((self.status or {}).get("working", 0))
         question = (f"Stop {working} working session{'s' if working != 1 else ''}?" if self.is_online()
                     else "Stop every working session? The controller is offline.")
@@ -349,12 +366,7 @@ class Bar:
         cancel.bind("<Button-1>", lambda _e: self.cancel_stop())
         stop.bind("<Button-1>", lambda _e: self.confirm_stop())
         top.bind("<Escape>", lambda _e: self.cancel_stop())
-        top.update_idletasks()
-        x = self.root.winfo_x() + self.root.winfo_width() - top.winfo_reqwidth()
-        top.geometry(f"+{x}+{self.root.winfo_y() + BAR_HEIGHT * self.scale + 4}")
-        top.update_idletasks()
-        if self.owner is not None:
-            self.desktop.attach(top, self.owner)
+        self.show_below(top, align_right=True)
         top.focus_force()
         self.confirm_window = top
         self.confirm_timer = self.root.after(int(CONFIRM_SECONDS * 1000), self.cancel_stop)
@@ -395,7 +407,7 @@ class Bar:
         if not self.geometry or time.time() - self.bg_sampled_at < BG_SAMPLE_SECONDS:
             return
         self.bg_sampled_at = time.time()
-        color = self.desktop.background(self.root.winfo_x(), self.root.winfo_y() + BAR_HEIGHT * self.scale // 2)
+        color = self.desktop.background(self.root.winfo_x(), self.root.winfo_y() + BAR_HEIGHT // 2)
         if color is not None:
             self.apply_background(color)
 
@@ -430,16 +442,16 @@ class Bar:
             confirming = pill.key == "stop" and self.confirm_window is not None
             pill.is_down = busy == pill.key or self.pressed is pill or confirming
 
-        c, k = self.canvas, self.scale
+        c = self.canvas
         c.delete("all")
         dot, text = self.headline()
-        mid = BAR_HEIGHT * k // 2
-        shown = fit(text, self.font, TEXT_WIDTH * k)
-        c.create_text(TEXT_RIGHT * k, mid, text=shown, fill=self.muted, font=self.font, anchor="e")
-        c.create_text((TEXT_RIGHT + 3) * k, mid, text="▾", fill=self.muted, font=self.font, anchor="w")
+        mid = BAR_HEIGHT // 2
+        shown = fit(text, self.font, TEXT_WIDTH)
+        c.create_text(TEXT_RIGHT, mid, text=shown, fill=self.muted, font=self.font, anchor="e")
+        c.create_text(TEXT_RIGHT + 3, mid, text="▾", fill=self.muted, font=self.font, anchor="w")
         if dot not in self.dots:
-            self.dots[dot] = dot_image(dot, k, self.bg)
-        c.create_image(DOT_LEFT * k, mid, image=self.dots[dot], anchor="w")
+            self.dots[dot] = dot_image(dot, self.bg)
+        c.create_image(DOT_LEFT, mid, image=self.dots[dot], anchor="w")
         for pill in self.pills.values():
             pill.draw(c, self.bg)
 
@@ -463,13 +475,7 @@ class Bar:
             self.log_window.destroy()
             self.log_window = None
             return
-        top = tk.Toplevel(self.root)
-        top.overrideredirect(True)
-        light = is_light(self.bg)
-        text, border = (LIGHT_TEXT, "#c9c8c4") if light else (TEXT, BORDER)
-        top.configure(bg=border)
-        inner = tk.Frame(top, bg=self.bg, padx=12, pady=8)
-        inner.pack(padx=1, pady=1)
+        top, inner, text = self.popup(12, 8)
         lines = (self.status or {}).get("log", [])[-12:]
         error = (self.status or {}).get("error")
         if not lines and not error:
@@ -479,13 +485,7 @@ class Bar:
             tk.Label(inner, text=f"{stamp}  {line['text']}", bg=self.bg, fg=text, font=self.font, anchor="w", justify="left", wraplength=520).pack(fill="x")
         if error:
             tk.Label(inner, text=error, bg=self.bg, fg=WARN, font=self.font, anchor="w", justify="left", wraplength=520).pack(fill="x", pady=(6, 0))
-        top.update_idletasks()
-        x = self.root.winfo_x()
-        y = self.root.winfo_y() + BAR_HEIGHT + 4
-        top.geometry(f"+{x}+{y}")
-        top.update_idletasks()
-        if self.owner is not None:
-            self.desktop.attach(top, self.owner)
+        self.show_below(top, align_right=False)
         top.bind("<Button-1>", lambda _e: self.toggle_log())
         self.log_window = top
 
@@ -536,9 +536,6 @@ class Bar:
 
 
 def main() -> int:
-    if sys.version_info < (3, 11):
-        print(f"SessionControl's bar needs Python 3.11 or newer, not {sys.version_info[0]}.{sys.version_info[1]}", file=sys.stderr)
-        return 2
     if len(sys.argv) != 2:
         print("usage: titlebar.pyw <bridge folder>", file=sys.stderr)
         return 2

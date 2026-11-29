@@ -10,6 +10,11 @@ const POLL_MS = 5000
 const COMMAND_MS = 1000
 const CONFIRM_MS = 3000
 const LOG_MAX = 50
+const STATUS_LOG_LINES = 20
+const PANE_LOG_LINES = 12
+const WIDGET_LOG_LINES = 2
+const ERROR_TEXT_CHARS = 300
+const WINDOW_LINE_CHARS = 200
 const DEAD_AFTER_MS = 30000
 const COMMAND_TTL_MS = 15000
 const ACTIVITY_FRESH_MS = 15000
@@ -166,7 +171,7 @@ async function writeBridge($: Api): Promise<void> {
     pending: v.pending,
     busy: v.busy,
     error: v.error,
-    log: v.log.slice(-20),
+    log: v.log.slice(-STATUS_LOG_LINES),
     lastCommand: String((await $.store.get(KEY_LAST_COMMAND)) ?? ''),
   }
   await $.fs.write(`${bridge.dir}/status.json`, JSON.stringify(status))
@@ -201,7 +206,7 @@ async function listSessions($: Api, group: string | undefined): Promise<SessionR
   if ('deny' in out && out.deny) throw new Error(out.deny)
   const text = out.text ?? ''
   if (out.isError === true || !text.trimStart().startsWith('[')) {
-    throw new Error(`list_sessions: ${text.slice(0, 300)}`)
+    throw new Error(`list_sessions: ${text.slice(0, ERROR_TEXT_CHARS)}`)
   }
   const rows: unknown = JSON.parse(text)
   if (!Array.isArray(rows)) throw new Error('list_sessions did not answer a list')
@@ -438,7 +443,7 @@ async function followWindow(
   try {
     for (let piece = first; piece.done !== true; piece = await child.next()) {
       if (piece.value.stream === 'stderr' && piece.value.text !== undefined) {
-        await addLog($, `window: ${piece.value.text.trim().slice(0, 200)}`)
+        await addLog($, `window: ${piece.value.text.trim().slice(0, WINDOW_LINE_CHARS)}`)
       }
     }
   } finally {
@@ -635,7 +640,7 @@ export const register: Register = on => {
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text, Button } = $.ui.resolve(e)
     const v = await read($, view)
-    const lines = v.log.slice(e.props.placement === 'widget' ? -2 : -12)
+    const lines = v.log.slice(-(e.props.placement === 'widget' ? WIDGET_LOG_LINES : PANE_LOG_LINES))
     const resumeLabel = v.pending > 0 ? `Resume (${v.pending})` : 'Resume'
     const stopLabel = v.armed === 'stop' ? 'Confirm stop' : 'Stop'
 

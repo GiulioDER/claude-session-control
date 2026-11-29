@@ -16,7 +16,7 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Protocol
 
 
 @dataclass(frozen=True)
@@ -37,6 +37,27 @@ FILE_SHARE_ALL = 0x7
 OPEN_EXISTING = 3
 FILE_RENAME_INFO_EX = 22
 RENAME_REPLACE_POSIX = 0x1 | 0x2
+SRCCOPY = 0x00CC0020
+# background() compares the colour this far left of the bar with the one 6 px left of it.
+PROBE_FAR = 40
+PROBE_NEAR = 6
+
+
+class Desktop(Protocol):
+    """What the bar uses of the operating system; WindowsDesktop and MacDesktop both provide it."""
+
+    font_family: str
+    right_gap: int
+    top_offset: int
+
+    def prepare(self) -> None: ...
+    def lock(self, folder: Path) -> bool: ...
+    def find_claude(self): ...
+    def is_alive(self, handle) -> bool: ...
+    def is_hidden(self, handle) -> bool: ...
+    def bounds(self, handle) -> Rect: ...
+    def attach(self, widget, handle) -> None: ...
+    def background(self, left: int, y: int) -> str | None: ...
 
 
 @functools.cache
@@ -103,6 +124,19 @@ class WindowsDesktop:
         self.user32.GetWindowLongPtrW.argtypes = [wt.HWND, ctypes.c_int]
         self.user32.GetAncestor.restype = wt.HWND
         self.user32.GetAncestor.argtypes = [wt.HWND, ctypes.c_uint]
+        self.user32.GetDC.restype = wt.HDC
+        self.user32.ReleaseDC.argtypes = [wt.HWND, wt.HDC]
+        self.gdi32 = ctypes.windll.gdi32
+        self.gdi32.CreateCompatibleDC.restype = wt.HDC
+        self.gdi32.CreateCompatibleDC.argtypes = [wt.HDC]
+        self.gdi32.CreateCompatibleBitmap.restype = wt.HBITMAP
+        self.gdi32.CreateCompatibleBitmap.argtypes = [wt.HDC, ctypes.c_int, ctypes.c_int]
+        self.gdi32.SelectObject.restype = wt.HGDIOBJ
+        self.gdi32.SelectObject.argtypes = [wt.HDC, wt.HGDIOBJ]
+        self.gdi32.BitBlt.argtypes = [wt.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.HDC, ctypes.c_int, ctypes.c_int, wt.DWORD]
+        self.gdi32.GetPixel.argtypes = [wt.HDC, ctypes.c_int, ctypes.c_int]
+        self.gdi32.DeleteObject.argtypes = [wt.HGDIOBJ]
+        self.gdi32.DeleteDC.argtypes = [wt.HDC]
 
     def prepare(self) -> None:
         try:
@@ -167,18 +201,33 @@ class WindowsDesktop:
         if self.user32.GetWindowLongPtrW(hwnd, GWLP_HWNDPARENT) != handle:
             self.user32.SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, handle)
 
-    def pixel(self, x: int, y: int) -> str:
-        hdc = self.user32.GetDC(0)
-        try:
-            value = self.ctypes.windll.gdi32.GetPixel(hdc, x, y)
-        finally:
-            self.user32.ReleaseDC(0, hdc)
-        return f"#{value & 0xFF:02x}{(value >> 8) & 0xFF:02x}{(value >> 16) & 0xFF:02x}"
-
     def background(self, left: int, y: int) -> str | None:
-        """The title bar's colour just left of the bar; two points must agree."""
-        near, far = self.pixel(left - 6, y), self.pixel(left - 40, y)
-        return near if near == far else None
+        """The title bar's colour just left of the bar; two points must agree.
+
+        Both points come from one copy of the screen strip between them: each screen read
+        waits about one compositor frame (GetPixel on the screen took 16.7 ms here), while
+        reading the copy is immediate (measured 2026-11-30: 33.6 ms for two screen reads,
+        16.4 ms for one strip copy).
+        """
+        gdi, width = self.gdi32, PROBE_FAR - PROBE_NEAR + 1
+        screen = self.user32.GetDC(0)
+        memory = gdi.CreateCompatibleDC(screen)
+        bitmap = gdi.CreateCompatibleBitmap(screen, width, 1)
+        previous = gdi.SelectObject(memory, bitmap)
+        try:
+            gdi.BitBlt(memory, 0, 0, width, 1, screen, left - PROBE_FAR, y, SRCCOPY)
+            far, near = gdi.GetPixel(memory, 0, 0), gdi.GetPixel(memory, width - 1, 0)
+        finally:
+            gdi.SelectObject(memory, previous)
+            gdi.DeleteObject(bitmap)
+            gdi.DeleteDC(memory)
+            self.user32.ReleaseDC(0, screen)
+        return colour_hex(near) if near == far else None
+
+
+def colour_hex(value: int) -> str:
+    """A COLORREF (0x00bbggrr) as #rrggbb."""
+    return f"#{value & 0xFF:02x}{(value >> 8) & 0xFF:02x}{(value >> 16) & 0xFF:02x}"
 
 
 Runner = Callable[[list[str]], str]
@@ -276,7 +325,7 @@ class MacDesktop:
         return self.appearance
 
 
-def choose_desktop():
+def choose_desktop() -> Desktop:
     if sys.platform == "win32":
         return WindowsDesktop()
     if sys.platform == "darwin":
