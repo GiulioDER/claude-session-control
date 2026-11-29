@@ -65,6 +65,7 @@ type Activity = { sessionId: string; cliIds: string[]; subagents: number; reason
 type Working = { ids: string[]; turns: Set<string>; subagents: number; isScanned: boolean }
 
 const timers: { ticker?: Timer; commands?: Timer; disarm?: Timer; lease?: Timer } = {}
+const lastAction: { startedAt?: number; endedAt?: number } = {}
 const bridge: { dir?: string; isWindowStarted?: boolean } = {}
 
 function pauseText(id: string): string {
@@ -148,13 +149,16 @@ async function writeBridge($: Api): Promise<void> {
 
 async function readScope($: Api): Promise<string | undefined> {
   if (bridge.dir === undefined || !(await $.fs.exists(`${bridge.dir}/config.json`))) return undefined
+  let group: unknown
   try {
-    const group = JSON.parse(String(await $.fs.read(`${bridge.dir}/config.json`))).group
-
-    return typeof group === 'string' && group !== '' ? group : undefined
-  } catch {
-    return undefined
+    group = JSON.parse(String(await $.fs.read(`${bridge.dir}/config.json`))).group
+  } catch (err) {
+    throw new Error(`config.json: ${message(err)}`)
   }
+  if (group === undefined || group === '') return undefined
+  if (typeof group !== 'string') throw new Error('config.json: "group" is not a string')
+
+  return group
 }
 
 async function listSessions($: Api): Promise<SessionRow[]> {
@@ -298,12 +302,14 @@ async function act($: Api, name: Action): Promise<string> {
 async function runAction($: Api, name: Action): Promise<void> {
   if ((await read($, view)).busy !== null) return
   await update($, view, v => ({ ...v, busy: name, armed: null }))
+  lastAction.startedAt = await $.clock.now()
   await writeBridge($)
   try {
     await addLog($, await act($, name))
   } catch (err) {
     await addLog($, `${name} failed: ${message(err)}`)
   } finally {
+    lastAction.endedAt = await $.clock.now()
     await update($, view, v => ({ ...v, busy: null }))
     await poll($)
   }
@@ -336,9 +342,13 @@ async function checkCommand($: Api): Promise<void> {
   }
   const id = typeof command.id === 'string' ? command.id : ''
   if (id === '' || id === (await $.store.get(KEY_LAST_COMMAND))) return
+  if ((await read($, view)).busy !== null) return
   await $.store.set(KEY_LAST_COMMAND, id)
   const at = typeof command.at === 'number' ? command.at : 0
-  if (!isAction(command.action) || (await $.clock.now()) - at > COMMAND_TTL_MS) return
+  // A command written while an action ran has waited for it: its age counts from the end.
+  const isWaiting = lastAction.startedAt !== undefined && lastAction.endedAt !== undefined && at >= lastAction.startedAt
+  const since = isWaiting ? Math.max(at, lastAction.endedAt ?? at) : at
+  if (!isAction(command.action) || (await $.clock.now()) - since > COMMAND_TTL_MS) return
   await runAction($, command.action)
 }
 

@@ -113,6 +113,76 @@ class ScanTest(unittest.TestCase):
         self.layout.transcript("cli-a", entry_at=NOW - 5, written_at=NOW - 5)
         self.assertNotIn("local_a", self.working())
 
+    def test_unchanged_records_are_not_read_again(self) -> None:
+        """Invariant: a scan reads only the session records that changed since the last scan.
+
+        Every 3 s the bar re-parsed every record the app ever wrote (337 records, 16.9 MB,
+        about 0.4 s a scan, measured 2026-11-29). A changed record is still read.
+        Red proof 2026-11-29 against the pre-fix activity.py (snapshot of 48ae74c): fails on
+        `assertEqual(read, [])` with both records read again, because read_sessions parsed
+        every file on every scan.
+        """
+        self.layout.session("local_a", "cli-a")
+        self.layout.session("local_b", "cli-b")
+        self.layout.transcript("cli-a", entry_at=NOW - 10, written_at=NOW - 10)
+        self.working()
+        read: list[str] = []
+        real = Path.read_text
+
+        def counting(path: Path, *args, **kwargs) -> str:
+            if path.name.startswith("local_"):
+                read.append(path.name)
+            return real(path, *args, **kwargs)
+
+        Path.read_text = counting
+        try:
+            self.assertIn("local_a", self.working())
+            self.assertEqual(read, [])
+            self.layout.session("local_a", "cli-a", is_archived=True)
+            self.assertNotIn("local_a", self.working())
+            self.assertEqual(read, ["local_a.json"])
+        finally:
+            Path.read_text = real
+
+    def test_a_failed_read_is_retried_on_the_next_scan(self) -> None:
+        """Invariant: a record that could not be read (a file briefly in use) is read again next scan.
+
+        Red proof 2026-11-29 against the pass-1 snapshot of activity.py (FIX-008 as first
+        written): fails on the second `assertIn` with local_a still missing, because the cache
+        stored the failed read under the file's unchanged stat (FA-1-1).
+        """
+        self.layout.session("local_a", "cli-a")
+        self.layout.transcript("cli-a", entry_at=NOW - 10, written_at=NOW - 10)
+        real = Path.read_text
+
+        def busy(path: Path, *args, **kwargs) -> str:
+            if path.name == "local_a.json":
+                raise PermissionError(13, "in use")
+            return real(path, *args, **kwargs)
+
+        Path.read_text = busy
+        try:
+            self.assertNotIn("local_a", self.working())
+        finally:
+            Path.read_text = real
+        self.assertIn("local_a", self.working())
+
+    def test_an_undecodable_record_is_skipped_alone(self) -> None:
+        """Invariant: a record that is not UTF-8 (a read cut inside a character) costs only itself.
+
+        Red proof 2026-11-29 against the pass-2 snapshot of activity.py (the FA-1-1 repair):
+        fails on `self.fail` with "'utf-8' codec can't decode byte 0xc3", the whole scan lost,
+        because the read had moved outside the ValueError guard (FA-2-1).
+        """
+        self.layout.session("local_a", "cli-a")
+        self.layout.transcript("cli-a", entry_at=NOW - 10, written_at=NOW - 10)
+        (self.layout.roots.sessions / "a" / "b" / "local_bad.json").write_bytes(b'{"sessionId": "caf\xc3')
+        try:
+            found = self.working()
+        except UnicodeDecodeError as err:
+            self.fail(f"one undecodable record failed the whole scan: {err}")
+        self.assertIn("local_a", found)
+
     def test_missing_layout_finds_nothing(self) -> None:
         roots = activity.Roots(Path(self.tmp.name) / "no", Path(self.tmp.name) / "no", Path(self.tmp.name) / "no")
         self.assertEqual(activity.scan(roots, time.time()), [])
