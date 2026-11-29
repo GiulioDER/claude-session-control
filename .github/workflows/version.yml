@@ -1,0 +1,19 @@
+name: version
+
+# `claude plugin update` keeps an installed copy whose version matches the marketplace's,
+# so a change to the shipped files never reaches users unless the version changes too.
+on:
+  pull_request:
+    branches: [main]
+
+jobs:
+  bumped:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Shipped files changed only with a new version
+        env:
+          BASE: origin/${{ github.base_ref }}
+        run: bash .github/check-version.sh "$BASE"
