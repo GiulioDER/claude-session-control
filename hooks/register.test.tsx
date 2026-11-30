@@ -892,3 +892,22 @@ test('Stop reaches this session too, last', async ($, on) => {
   expect(submits[0]).toContain('STOP')
   await ui.unmount()
 })
+
+/**
+ * Invariant: the status tool runs one poll when it is called and returns the state that poll
+ * found, so an agent diagnosing the bar sees the sessions working now, not the last tick's.
+ * Red proof 2026-11-30 against register.tsx at cd363be with `await poll($)` removed from the
+ * status handler: fails on `toBe(before + 1)`, expected 4, received 3 (the last tick's count).
+ */
+test('the status tool polls at once and reports the working sessions', async ($, on) => {
+  const { files, stopTimers } = engine(on, fixture(), [], undefined, { holdSlowTicks: true })
+  await asController($, files, { scannedAt: NOW, working: [BACKGROUND] })
+  const before = JSON.parse(String(files.get(`${BRIDGE}/status.json`) ?? '{"working":-1}')).working
+  files.set(`${BRIDGE}/activity.json`, JSON.stringify({ scannedAt: NOW, working: [SELF, BACKGROUND] }))
+
+  const out = await $.tool.call({ tool: 'mcp__session-control__status' })
+  const state = JSON.parse(String((out as { result?: unknown }).result))
+  expect(state.bridge).toBe(BRIDGE)
+  expect(state.view.working).toBe(before + 1)
+  stopTimers()
+})
