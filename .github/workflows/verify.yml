@@ -1,0 +1,52 @@
+name: verify
+
+# Runs every ```verify block of verify/*.md. Weekly, and by hand; a scheduled run that fails opens
+# an issue. Pull requests run it only when they change the verify files or the walk.
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - "verify/**"
+      - "scripts/verify_walk.py"
+      - "scripts/test_verify_walk.py"
+      - ".github/workflows/verify.yml"
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  verify:
+    # Windows is the platform the plugin is tested on: the bar refuses Linux
+    # (desktop.choose_desktop), and the mod's test fixtures use a Windows home folder.
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Claude Code, for claude plugin test
+        run: npm install -g @anthropic-ai/claude-code@2.1.323
+      - name: Walk every verify file
+        run: python scripts/verify_walk.py --report verify-report.md
+      - name: Keep the report of failing blocks
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verify-report
+          path: verify-report.md
+          if-no-files-found: ignore
+      - name: Open an issue when a scheduled walk fails
+        if: failure() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh issue create --title "verify walk failed on $(date -u +%F)" --body-file verify-report.md

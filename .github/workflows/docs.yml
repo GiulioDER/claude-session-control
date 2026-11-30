@@ -1,0 +1,31 @@
+name: docs
+
+# The feature map and the documents, checked on every pull request (AGENTS.md, "Checks").
+on:
+  pull_request:
+    branches: [main]
+
+jobs:
+  map-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: The map check's own tests
+        run: python scripts/test_map_check.py
+      - name: The map agrees with the code
+        run: python scripts/map_check.py
+
+  doc-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: The doc check's own tests
+        run: python scripts/test_doc_check.py
+      - name: Links, paths, record banners and the dash count
+        run: python scripts/doc_check.py

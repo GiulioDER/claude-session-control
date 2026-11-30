@@ -1,0 +1,34 @@
+# Paths in backticks that the doc check must not look for in the repository. Each entry says why.
+# The doc check fails on an entry no document names any more, so this list only shrinks.
+
+[[allow]]
+path = "status.json"
+reason = "bridge file in the user's ~/.claude/session-control/, written by the mod at runtime"
+
+[[allow]]
+path = "lease.json"
+reason = "bridge file in the user's ~/.claude/session-control/, written by the mod at runtime"
+
+[[allow]]
+path = "command.json"
+reason = "bridge file in the user's ~/.claude/session-control/, written by the bar at runtime"
+
+[[allow]]
+path = "activity.json"
+reason = "bridge file in the user's ~/.claude/session-control/, written by the bar at runtime"
+
+[[allow]]
+path = "bar.json"
+reason = "bridge file in the user's ~/.claude/session-control/, written by the bar at runtime"
+
+[[allow]]
+path = "config.json"
+reason = "the user's options file in ~/.claude/session-control/, written by hand"
+
+[[allow]]
+path = ".claude-plugin/types/tsconfig.json"
+reason = "written by the plugin engine when it loads the mod; ignored by git"
+
+[[allow]]
+path = "GiulioDER/claude-session-control"
+reason = "the GitHub repository name used as the marketplace, not a path"
