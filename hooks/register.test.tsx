@@ -218,6 +218,10 @@ function engine(on: Parameters<Body>[1], sessions: Row[], failFor: string[] = []
 
 const sentTo = (calls: Call[], tool: string) => calls.filter(c => c.tool.endsWith(tool)).map(c => c.session_id)
 
+/** The sessions sent Stop's message; Pause interrupts turns too, so stop_session alone does not say Stop ran. */
+const stopsSent = (calls: Call[]) =>
+  calls.filter(c => c.tool.endsWith('send_message') && c.message?.includes('STOP')).map(c => c.session_id)
+
 /**
  * Invariant: the second press of Stop interrupts every running session, the first none.
  * Red proof 2026-11-29: pressConfirmed without the armed check fails on `toEqual([])`;
@@ -255,6 +259,9 @@ test('Pause reaches every running session when many sessions are open', async ($
  * Invariant: one session that refuses the control does not keep it from the others.
  * Red proof 2026-11-29: eachSession without its per-session try (the loop throwing on the
  * first failure) fails with only local_a attempted and local_b never messaged.
+ * Red proof 2026-12-01: eachSession letting a failed Pause interrupt skip the handoff request
+ * (the first draft of the interrupting Pause) fails on `toEqual(['local_a', 'local_b'])` with
+ * ['local_b'].
  */
 test('a session that fails does not stop the control reaching the rest', async ($, on) => {
   const { calls, store } = engine(on, fixture(), ['local_a'])
@@ -371,7 +378,8 @@ test('a session busy only with subagents is paused, and so is this one', async (
  * action ends, not marked done and dropped.
  * Red proof 2026-11-29 against the pre-fix register.tsx (snapshot of 48ae74c): fails on
  * `toEqual(['local_a', 'local_b'])` with no stop_session at all, because checkCommand
- * stored the id as handled before runAction returned on `busy`.
+ * stored the id as handled before runAction returned on `busy`. Since Pause interrupts turns
+ * too (2026-12-01) the assertion counts Stop's messages rather than stop_session calls.
  */
 test('a Stop sent from the bar during a Pause runs after the Pause', async ($, on) => {
   const stop = JSON.stringify({ id: 'cmd-stop', action: 'stop', at: NOW })
@@ -386,7 +394,7 @@ test('a Stop sent from the bar during a Pause runs after the Pause', async ($, o
 
   await ui.press({ key: 'pause' })
   await commandReads(5)
-  expect(sentTo(calls, 'stop_session')).toEqual(['local_a', 'local_b'])
+  expect(stopsSent(calls)).toEqual(['local_a', 'local_b'])
   await ui.unmount()
 })
 
@@ -411,7 +419,7 @@ test('a Stop that waited behind a long Pause still runs', async ($, on) => {
 
   await ui.press({ key: 'pause' })
   await commandReads(5)
-  expect(sentTo(calls, 'stop_session')).toEqual(['local_a', 'local_b'])
+  expect(stopsSent(calls)).toEqual(['local_a', 'local_b'])
   await ui.unmount()
 })
 
@@ -949,6 +957,34 @@ test('Stop reaches this session too, last', async ($, on) => {
   expect(aborts).toEqual(['turn-own'])
   expect(submits).toHaveLength(1)
   expect(submits[0]).toContain('STOP')
+  await ui.unmount()
+})
+
+/**
+ * Invariant: Pause interrupts every running turn, this session's own included, before it asks
+ * for the handoff, so a session deep in a long step writes its note now instead of after the
+ * step; a session busy only with background work is messaged without an interrupt. Asked for
+ * on 2026-12-01: the app could not be closed soon after a Pause while a session finished a
+ * long step first.
+ * Red proof 2026-12-01 against register.tsx at e75aba7: fails on
+ * `toEqual(['local_a'])` for stop_session, receiving [], because Pause only sent messages.
+ */
+test('Pause interrupts running turns first, then asks for the handoff', async ($, on) => {
+  const sessions = fixture().map(s => ({ ...s, isRunning: s.sessionId === 'local_a' }))
+  const { calls, files, submits, aborts } = engine(on, sessions)
+  await asController($, files, { scannedAt: NOW, working: [SELF, BACKGROUND] })
+  await $.turn.start({ text: 'working', turnId: 'turn-own' })
+  const ui = await $.ui.mount(PANE)
+
+  await ui.press({ key: 'pause' })
+  expect(sentTo(calls, 'stop_session')).toEqual(['local_a'])
+  expect(sentTo(calls, 'send_message')).toEqual(['local_a', 'local_c'])
+  const order = calls.filter(c => c.session_id === 'local_a').map(c => c.tool.split('__').pop())
+  expect(order).toEqual(['stop_session', 'send_message'])
+  expect(calls.find(c => c.session_id === 'local_a' && c.tool.endsWith('send_message'))?.message).toContain('interrupted')
+  expect(aborts).toEqual(['turn-own'])
+  expect(submits).toHaveLength(1)
+  expect(submits[0]).toContain('PAUSE')
   await ui.unmount()
 })
 

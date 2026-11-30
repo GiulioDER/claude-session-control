@@ -6,7 +6,7 @@ Generated from `docs/features.toml` by `python scripts/map_check.py --write`. Ed
 
 | id | summary | starting example | verify |
 |---|---|---|---|
-| `pause` | Tell every working session to finish its step, write a handoff note and wait | yes | [verify/pause.md](../verify/pause.md) |
+| `pause` | Interrupt every working session, have it write a handoff note at once and wait | yes | [verify/pause.md](../verify/pause.md) |
 | `resume` | Restart every paused session from its handoff note, and those working when the app crashed |  | [verify/resume.md](../verify/resume.md) |
 | `stop` | After a second press, interrupt every working session and tell it to stop its background work |  | [verify/stop.md](../verify/stop.md) |
 
