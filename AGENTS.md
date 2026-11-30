@@ -94,9 +94,10 @@ its kind's example may replace it: move the `exemplar` mark in the same pull req
 | `map-check` (`scripts/map_check.py`) | every pull request | `python scripts/map_check.py` and `python scripts/test_map_check.py` |
 | `doc-check` (`scripts/doc_check.py`) | every pull request | `python scripts/doc_check.py` and `python scripts/test_doc_check.py` |
 | `verify` (`scripts/verify_walk.py`) | weekly, by hand, and on pull requests that touch `verify/` or the walk | `python scripts/verify_walk.py [id ...]`, then `python scripts/test_verify_walk.py` |
+| `mod-tests` (`.github/workflows/mod-tests.yml`) | every pull request, on Linux, macOS and Windows | `claude plugin test .` |
 
-The feature tests are not in CI, because the bar's tests need a desktop session. Run them before a
-pull request:
+The bar's tests are not in CI, because they need a desktop session. Run all the feature tests
+before a pull request:
 
 ```
 claude plugin test .
