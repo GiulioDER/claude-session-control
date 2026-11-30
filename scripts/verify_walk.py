@@ -14,10 +14,12 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from textwrap import indent
 
 ROOT = Path(__file__).resolve().parent.parent
 BLOCK = re.compile(r"^```verify\s*\n(.*?)^```\s*$", re.MULTILINE | re.DOTALL)
 TIMEOUT_S = 600
+TAIL_LINES = 40
 
 
 def walk(root: Path, only: list[str]) -> list[tuple[str, str, str]]:
@@ -37,7 +39,10 @@ def walk(root: Path, only: list[str]) -> list[tuple[str, str, str]]:
             status = "ok" if run.returncode == 0 else f"FAILED ({run.returncode})"
             print(f"{path.relative_to(root).as_posix()}: {status}")
             if run.returncode != 0:
-                failures.append((path.relative_to(root).as_posix(), block, (run.stdout + run.stderr)[-3000:]))
+                out = (run.stdout + run.stderr)[-3000:]
+                print(f"  block:\n{indent(block, '    ')}  last {TAIL_LINES} lines of output:")
+                print(indent("\n".join(out.splitlines()[-TAIL_LINES:]), "    "))
+                failures.append((path.relative_to(root).as_posix(), block, out))
     return failures
 
 
