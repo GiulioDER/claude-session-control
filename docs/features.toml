@@ -1,0 +1,175 @@
+# The feature map. One entry per feature the code enumerates; scripts/map_check.py reads the
+# list from the code and fails when this file disagrees. Rules: AGENTS.md, "The feature map".
+# A path may end in `#anchor`: text that must appear in that file, naming the part of a file
+# shared by several features. Ids never change once anything cites them.
+
+# Actions: the `Action` union in types/index.d.ts.
+
+[features.pause]
+kind     = "action"
+summary  = "Tell every working session to finish its step, write a handoff note and wait"
+code     = ["hooks/register.tsx#function pauseText", "hooks/register.tsx#async function doPause"]
+tests    = ["hooks/register.test.tsx#Pause messages each running session once",
+            "hooks/register.test.tsx#two presses at once pause each session once",
+            "window/test_titlebar.py#def test_pause_sends_on_one_click"]
+docs     = ["README.md#Pause** tells every working session"]
+change   = ["types/index.d.ts#export type Action",
+            "hooks/register.tsx#async function act(",
+            "hooks/register.tsx#<Button",
+            "window/titlebar.pyw#Key(\"pause\"",
+            "hooks/register.test.tsx",
+            "window/test_titlebar.py",
+            "README.md",
+            { path = ".claude-plugin/plugin.json", when = "always: raise the version, CI fails without it" }]
+exemplar = true
+verify   = "verify/pause.md"
+
+[features.resume]
+kind     = "action"
+summary  = "Restart every paused session from its handoff note, and those working when the app crashed"
+code     = ["hooks/register.tsx#function resumeText", "hooks/register.tsx#async function doResume",
+            "hooks/register.tsx#async function resumeTargets"]
+tests    = ["hooks/register.test.tsx#Resume also restarts sessions that were working",
+            "hooks/register.test.tsx#Resume keeps busy paused sessions for the next press",
+            "window/test_titlebar.py#def test_resume_sends_on_one_click"]
+docs     = ["README.md#Resume** restarts every paused session"]
+change   = ["hooks/register.tsx", "window/titlebar.pyw", "hooks/register.test.tsx", "README.md",
+            { path = ".claude-plugin/plugin.json", when = "always: raise the version, CI fails without it" }]
+verify   = "verify/resume.md"
+
+[features.stop]
+kind     = "action"
+summary  = "After a second press, interrupt every working session and tell it to stop its background work"
+code     = ["hooks/register.tsx#function stopText", "hooks/register.tsx#async function doStop",
+            "hooks/register.tsx#async function pressConfirmed"]
+tests    = ["hooks/register.test.tsx#one press on Stop interrupts nothing",
+            "hooks/register.test.tsx#Stop reaches this session too, last",
+            "window/test_titlebar.py#def test_stop_asks_before_sending"]
+docs     = ["README.md#Stop** interrupts every working session"]
+change   = ["hooks/register.tsx", "window/titlebar.pyw", "hooks/register.test.tsx", "README.md",
+            { path = ".claude-plugin/plugin.json", when = "always: raise the version, CI fails without it" }]
+verify   = "verify/stop.md"
+
+# Commands, tools and panes: the command.run, tool.call and ui.render handlers in hooks/register.tsx.
+
+[features.session-control]
+kind     = "command"
+summary  = "/session-control makes this session the controller of the bar"
+code     = ["hooks/register.tsx#on('command.run'"]
+tests    = ["hooks/register.test.tsx#/session-control says when another session kept control",
+            "hooks/register.test.tsx#/session-control says when there is no home folder"]
+docs     = ["README.md#Type `/session-control` in another session"]
+change   = ["hooks/register.tsx#await $.command.register(", "hooks/register.test.tsx", "README.md",
+            { path = ".claude-plugin/plugin.json", when = "always: raise the version, CI fails without it" }]
+exemplar = true
+verify   = "verify/session-control.md"
+
+[features.status]
+kind     = "tool"
+summary  = "Diagnostics tool: polls the sessions at once and returns the bar state and last error"
+code     = ["hooks/register.tsx#on('tool.call'"]
+tests    = ["hooks/register.test.tsx#the status tool polls at once"]
+docs     = ["README.md#mcp__session-control__status"]
+change   = ["hooks/register.tsx#await $.tool.register(", "hooks/register.test.tsx", "README.md",
+            { path = ".claude-plugin/plugin.json", when = "always: raise the version, CI fails without it" }]
+exemplar = true
+verify   = "verify/status.md"
+
+[features.pane]
+kind     = "pane"
+summary  = "The mod's own pane: the count, the three buttons, the last error and the log"
+code     = ["hooks/register.tsx#on('ui.render'"]
+tests    = ["hooks/register.test.tsx#the count shows sessions that are working"]
+docs     = ["README.md#**The pane**"]
+change   = ["hooks/register.test.tsx", "README.md",
+            { path = "types/index.d.ts", when = "the pane shows a new field of the view" },
+            { path = ".claude-plugin/plugin.json", when = "always: raise the version, CI fails without it" }]
+exemplar = true
+verify   = "verify/pane.md"
+
+# Bar modules: the modules in window/ that are not tests.
+
+[features.activity]
+kind     = "bar-module"
+summary  = "The scanner: counts a session as working from its transcript, subagents and background tasks"
+code     = ["window/activity.py"]
+tests    = ["window/test_activity.py"]
+docs     = ["README.md#**The scanner**"]
+change   = ["window/test_activity.py", "README.md",
+            { path = "types/index.d.ts", when = "activity.json changes shape" },
+            { path = "hooks/register.tsx#async function readActivity", when = "activity.json changes shape" },
+            { path = ".claude-plugin/plugin.json", when = "always: raise the version, CI fails without it" }]
+exemplar = true
+verify   = "verify/activity.md"
+
+[features.desktop]
+kind     = "bar-module"
+summary  = "The Windows and macOS sides of the bar: the Claude window, its colour and the config numbers"
+code     = ["window/desktop.py"]
+tests    = ["window/test_desktop.py"]
+docs     = ["README.md#`window/desktop.py` holds the Windows and macOS sides"]
+change   = ["window/test_desktop.py", "README.md",
+            { path = ".claude-plugin/plugin.json", when = "always: raise the version, CI fails without it" }]
+verify   = "verify/desktop.md"
+
+[features.titlebar]
+kind     = "bar-module"
+summary  = "The bar window docked in the title bar: keys, count, confirm prompt and heartbeat"
+code     = ["window/titlebar.pyw"]
+tests    = ["window/test_titlebar.py"]
+docs     = ["README.md#**The bar**"]
+change   = ["window/test_titlebar.py", "README.md",
+            { path = ".claude-plugin/plugin.json", when = "always: raise the version, CI fails without it" }]
+verify   = "verify/titlebar.md"
+
+# Tooling: the scripts in .github/ and scripts/ that are not tests or shared helpers.
+
+[features.check-version]
+kind     = "tooling"
+summary  = "CI: fails when shipped files changed but the plugin version did not"
+code     = [".github/check-version.sh", ".github/workflows/version.yml"]
+tests    = []
+docs     = ["AGENTS.md#check-version.sh"]
+change   = ["AGENTS.md"]
+verify   = "verify/check-version.md"
+
+[features.map-check]
+kind     = "tooling"
+summary  = "CI: fails when this map disagrees with the code, or docs/features.md is stale"
+code     = ["scripts/map_check.py", "scripts/repo_files.py", ".github/workflows/docs.yml#map-check:"]
+tests    = ["scripts/test_map_check.py"]
+docs     = ["AGENTS.md#scripts/map_check.py"]
+change   = ["scripts/test_map_check.py", "AGENTS.md",
+            { path = ".github/workflows/docs.yml", when = "the command CI runs changes" }]
+exemplar = true
+verify   = "verify/map-check.md"
+
+[features.doc-check]
+kind     = "tooling"
+summary  = "CI: fails on a broken link or path, a record without its banner, or a change in the dash count"
+code     = ["scripts/doc_check.py", "docs/doc-check-allowlist.toml", "docs/style-baseline.json",
+            ".github/workflows/docs.yml#doc-check:"]
+tests    = ["scripts/test_doc_check.py"]
+docs     = ["AGENTS.md#scripts/doc_check.py"]
+change   = ["scripts/test_doc_check.py", "AGENTS.md"]
+verify   = "verify/doc-check.md"
+
+[features.verify-walk]
+kind     = "tooling"
+summary  = "Weekly CI: runs every verify block and opens an issue when one fails"
+code     = ["scripts/verify_walk.py", ".github/workflows/verify.yml"]
+tests    = ["scripts/test_verify_walk.py"]
+docs     = ["AGENTS.md#scripts/verify_walk.py"]
+change   = ["scripts/test_verify_walk.py", "AGENTS.md"]
+verify   = "verify/verify-walk.md"
+
+# Every Markdown file is live, record or evidence (AGENTS.md, "Three kinds of document").
+# scripts/doc_check.py fails on a Markdown file missing here.
+
+[documents]
+"README.md"                         = "live"
+"AGENTS.md"                         = "live"
+"CLAUDE.md"                         = "live"
+"docs/features.md"                  = "live"
+"verify/*.md"                       = "live"
+".github/pull_request_template.md"  = "live"
