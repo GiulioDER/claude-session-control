@@ -79,7 +79,7 @@ def main(argv: list[str], root: Path = ROOT) -> int:
     print(entry_text(text, examples[0]))
     print(f"\nCopy its structure: its code, its tests ({', '.join(example['tests'])}), "
           f"its document and {example['verify']}.")
-    print(f"The map check finds a {kind} in the code as {SOURCES.get(kind, 'the code')}.")
+    print(f"The map check finds each feature of kind {kind} in the code as {SOURCES.get(kind, 'the code')}.")
     print(f"\nThe recipe: a new {kind} touches its own code, tests, document and verify/{fid}.md, and:")
     for item in example["change"]:
         print(f"  - {item['path']} (when {item['when']})" if isinstance(item, dict) else f"  - {item}")
