@@ -93,6 +93,8 @@ type Options = {
   holdSlowTicks?: boolean
   onSleep?: (files: Map<string, string>) => void
   onTool?: (tool: string, files: Map<string, string>) => void
+  /** The bar prints nothing until this settles, as the real bar prints nothing while it runs. */
+  barOutput?: Promise<void>
 }
 
 function engine(on: Parameters<Body>[1], sessions: Row[], failFor: string[] = [], hold?: Hold, options: Options = {}) {
@@ -206,6 +208,7 @@ function engine(on: Parameters<Body>[1], sessions: Row[], failFor: string[] = []
   const spawns: string[][] = []
   on('process.spawn', async function* (_, e) {
     spawns.push([...e.argv])
+    await options.barOutput
 
     return { value: { code: 0, signal: null } }
   })
@@ -874,6 +877,34 @@ test('a bar that ends at once is not relaunched every poll', async ($, on) => {
   await commandChecks(10)
 
   expect(spawns.length).toBe(1)
+})
+
+/**
+ * Invariant: launching the bar never holds up the session that launches it. The bar prints
+ * nothing while it runs, so a launch that waits for its first output waits until the app
+ * closes. Seen live 2026-11-30, three times: the first session after an app start took
+ * control inside session.start, launched the bar there, and never took a queued message
+ * again; the app showed it running while it sat idle, and only the mod's own prompts got in.
+ * Red proof 2026-11-30 against register.tsx at ebeea46: fails on `toBe('started')` with
+ * 'still starting' after two command checks, because startWindow awaited `child.next()`.
+ */
+test('a session that launches a silent bar finishes starting', async ($, on) => {
+  let release = () => {}
+  const barOutput = new Promise<void>(done => {
+    release = done
+  })
+  const { spawns, stopTimers } = engine(on, fixture(), [], undefined, { barOutput })
+  let state = 'still starting'
+  const started = startSession($).then(() => {
+    state = 'started'
+  })
+  await commandChecks(2)
+
+  expect(spawns.length).toBe(1)
+  expect(state).toBe('started')
+  release()
+  await started
+  stopTimers()
 })
 
 /**

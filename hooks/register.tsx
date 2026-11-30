@@ -468,13 +468,28 @@ async function checkCommand($: Api): Promise<void> {
 
 type WindowStream = AsyncIterator<{ stream?: string; text?: string }>
 
-async function followWindow(
-  $: Api,
-  child: WindowStream,
-  first: IteratorResult<{ stream?: string; text?: string }>,
-): Promise<void> {
+/**
+ * Follows the bar's output for as long as it runs. The bar prints only on trouble, so its
+ * first piece may never come: nothing that launches it waits here.
+ */
+async function followWindow($: Api, child: WindowStream): Promise<void> {
+  let first: IteratorResult<{ stream?: string; text?: string }>
   try {
-    for (let piece = first; piece.done !== true; piece = await child.next()) {
+    first = await child.next()
+  } catch (err) {
+    await windowFailed($, `window did not start: ${message(err)}`)
+
+    return
+  }
+  if (first.done === true) {
+    await windowFailed($, 'window ended as it started')
+
+    return
+  }
+  // After a good start the stream ends only with the bar or with this module's unload
+  // (the engine kills the child then), so the follower reports nothing on its way out.
+  try {
+    for (let piece: IteratorResult<{ stream?: string; text?: string }> = first; piece.done !== true; piece = await child.next()) {
       if (piece.value.stream === 'stderr' && piece.value.text !== undefined) {
         await addLog($, `window: ${piece.value.text.trim().slice(0, WINDOW_LINE_CHARS)}`)
       }
@@ -516,22 +531,7 @@ async function startWindow($: Api): Promise<void> {
   const child = $.process.spawn({ argv: [python, `${$.plugin.root}/window/titlebar.pyw`, bridge.dir] })[
     Symbol.asyncIterator
   ]() as WindowStream
-  let first: IteratorResult<{ stream?: string; text?: string }>
-  try {
-    first = await child.next()
-  } catch (err) {
-    await windowFailed($, `window did not start: ${message(err)}`)
-
-    return
-  }
-  if (first.done === true) {
-    await windowFailed($, 'window ended as it started')
-
-    return
-  }
-  // After a good start the stream ends only with the bar or with this module's unload
-  // (the engine kills the child then), so the follower reports nothing on its way out.
-  void followWindow($, child, first).catch(() => undefined)
+  void followWindow($, child).catch(() => undefined)
 }
 
 async function findBridge($: Api): Promise<void> {
