@@ -23,6 +23,13 @@ run with `python -B` (no cached bytecode) and restored after; each failed the te
 - 'if mark and not re.search(r"[a-z]{3,}", reason):' made 'if False:': fails test_an_example_with_a_bare_suppression_fails.
 - 'if ESCAPE_NOTE.search(line):' made 'if False:': fails test_an_example_with_an_escape_note_fails.
 - 'if not f["tests"]:' made 'if False:': fails test_an_example_without_tests_fails.
+
+Added 2026-12-01, when each problem gained its fix and 'if len(marked) != 1:' became two branches
+(so the two lines above that name it describe code that is gone); same method:
+- 'f"{PAGE} is stale; fix: run' made 'f"{PAGE} is stale: run': fails test_a_stale_page_fails and every
+  other test whose fixture leaves the page stale, through the helper's "; fix: " assertion.
+- 'if not marked:' made 'if False:': fails test_a_kind_without_an_example_fails.
+- 'elif len(marked) > 1:' made 'elif False:': fails test_a_kind_with_two_examples_fails.
 """
 
 from __future__ import annotations
@@ -64,7 +71,10 @@ class MapCheckTest(unittest.TestCase):
             f.write(text)
 
     def problems(self) -> str:
-        return "\n".join(map_check.check(self.root)[0])
+        problems = map_check.check(self.root)[0]
+        for p in problems:
+            self.assertIn("; fix: ", p, "every problem names its fix")
+        return "\n".join(problems)
 
     def test_the_repository_passes(self) -> None:
         self.assertEqual(self.problems(), "")

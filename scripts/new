@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""Start a new feature from the starting example of its kind.
+
+Run: scripts/new <kind> <id>   (or python scripts/new <kind> <id>)
+
+Prints the kind's starting example (its map entry, files and tests) and the recipe, every place a
+feature of the kind must touch; then writes the stub entry into docs/features.toml and the stub
+verify/<id>.md. scripts/check refuses each FILL IN placeholder until it is filled.
+"""
+
+from __future__ import annotations
+
+import re
+import sys
+import tomllib
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from map_check import MAP, PLACEHOLDER, ROOT, SOURCES  # noqa: E402 the path line above makes the sibling module importable
+
+ENTRY = """[features.{id}]
+kind     = "{kind}"
+summary  = "{fill}: one line saying what {id} does"
+code     = ["{fill}: its code, as path or path#anchor"]
+tests    = ["{fill}: its tests, as path or path#anchor naming its test cases"]
+docs     = ["{fill}: the document that describes it, as path#anchor"]
+change   = ["{fill}: every place a change to it must touch; start from the recipe scripts/new printed"]
+verify   = "verify/{id}.md"
+"""
+
+VERIFY = """# Verify: {id}
+
+## Reach it
+
+{fill}: how a user gets to {id}.
+
+## Drive it
+
+```verify
+{fill}: commands, run from the repository root, that exit 0 when {id} works
+```
+
+{fill}: what output means it works.
+
+## Evidence
+
+{fill}: what to keep as proof.
+
+## Gotchas
+
+{fill}: what broke before, and what looks broken but is not.
+"""
+
+
+def entry_text(text: str, fid: str) -> str:
+    """The paragraph of the map that holds [features.<fid>]."""
+    return next(p for p in text.split("\n\n") if p.lstrip().startswith(f"[features.{fid}]")).strip("\n")
+
+
+def main(argv: list[str], root: Path = ROOT) -> int:
+    if len(argv) != 2 or not re.fullmatch(r"[a-z][a-z0-9-]*", argv[1]):
+        print("usage: scripts/new <kind> <id>, where id is lower case letters, digits and -")
+        return 2
+    kind, fid = argv
+    text = (root / MAP).read_text(encoding="utf-8")
+    features = tomllib.loads(text)["features"]
+    examples = [k for k, f in features.items() if f.get("kind") == kind and f.get("exemplar")]
+    if not examples:
+        kinds = sorted({f["kind"] for f in features.values()})
+        print(f"no starting example of kind {kind!r}; the kinds are: {', '.join(kinds)}")
+        return 2
+    if fid in features or (root / f"verify/{fid}.md").exists():
+        print(f"{fid} already has an entry in {MAP} or a verify/{fid}.md; choose another id")
+        return 2
+    example = features[examples[0]]
+
+    print(f"Starting example of kind {kind}: {examples[0]}. Its map entry:\n")
+    print(entry_text(text, examples[0]))
+    print(f"\nCopy its structure: its code, its tests ({', '.join(example['tests'])}), "
+          f"its document and {example['verify']}.")
+    print(f"The map check finds a {kind} in the code as {SOURCES.get(kind, 'the code')}.")
+    print(f"\nThe recipe: a new {kind} touches its own code, tests, document and verify/{fid}.md, and:")
+    for item in example["change"]:
+        print(f"  - {item['path']} (when {item['when']})" if isinstance(item, dict) else f"  - {item}")
+
+    last = [k for k, f in features.items() if f.get("kind") == kind][-1]
+    anchor = entry_text(text, last)
+    stub = ENTRY.format(id=fid, kind=kind, fill=PLACEHOLDER).strip("\n")
+    (root / MAP).write_text(text.replace(anchor, f"{anchor}\n\n{stub}", 1), encoding="utf-8", newline="\n")
+    (root / "verify").mkdir(exist_ok=True)
+    (root / f"verify/{fid}.md").write_text(VERIFY.format(id=fid, fill=PLACEHOLDER), encoding="utf-8", newline="\n")
+    print(f"\nWrote the stub [features.{fid}] in {MAP} and verify/{fid}.md.")
+    print(f"Fill every {PLACEHOLDER}, then run python scripts/map_check.py --write and scripts/check until it passes.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

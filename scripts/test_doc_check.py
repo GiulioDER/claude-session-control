@@ -19,6 +19,12 @@ run with `python -B` (no cached bytecode) and restored after; each failed the te
 - 'elif count < was:' made 'elif False:': fails test_a_fall_in_the_dash_count_fails_until_the_baseline_is_lowered.
 - 'sum(len(DASH.findall(CODE_SPAN.sub("", line)))' made 'sum(len(DASH.findall(line))': fails test_bullets_code_and_hyphenated_words_are_not_dashes.
 - '|(?<=\\S) -{1,2} (?=\\S)' made '': fails test_a_spaced_hyphen_counts_as_a_dash.
+
+Added 2026-12-01, when each problem gained its fix and dash_count became dash_lines (so the line
+above that names 'sum(len(DASH.findall' describes code that is gone); same method:
+- 'for _ in DASH.findall(CODE_SPAN.sub("", line))' made 'for _ in DASH.findall(line)': fails test_bullets_code_and_hyphenated_words_are_not_dashes.
+- "{', '.join(map(str, sorted(set(lines))))}" made '{count}': fails test_a_rise_names_the_lines_to_fix.
+- 'broken link to {target}; fix: point' made 'broken link to {target}: point': fails test_a_broken_link_fails, through the helper's "; fix: " assertion.
 """
 
 from __future__ import annotations
@@ -61,7 +67,10 @@ class DocCheckTest(unittest.TestCase):
         self.append(doc_check.MAP, f'"{pattern}" = "{kind}"\n')
 
     def problems(self) -> str:
-        return "\n".join(doc_check.check(self.root))
+        problems = doc_check.check(self.root)
+        for p in problems:
+            self.assertIn("; fix: ", p, "every problem names its fix")
+        return "\n".join(problems)
 
     def test_the_repository_passes(self) -> None:
         self.assertEqual(self.problems(), "")
@@ -108,6 +117,11 @@ class DocCheckTest(unittest.TestCase):
     def test_a_rise_in_the_dash_count_fails(self) -> None:
         self.append("README.md", "\nThe bar — small as it is — sits in the title bar.\n")
         self.assertIn("README.md: 2 dashes used as punctuation, more than the baseline 0", self.problems())
+
+    def test_a_rise_names_the_lines_to_fix(self) -> None:
+        last = len((self.root / "README.md").read_text(encoding="utf-8").splitlines())
+        self.append("README.md", "\nThe bar — small as it is — sits in the title bar.\n")
+        self.assertIn(f"fix: on line {last + 2} use a comma", self.problems())
 
     def test_a_spaced_hyphen_counts_as_a_dash(self) -> None:
         self.append("README.md", "\nThe bar - small as it is - sits there.\n")

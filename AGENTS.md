@@ -1,5 +1,10 @@
 # AGENTS.md
 
+**To build a feature:** run `scripts/new <kind> <id>` and copy the example it names; touch every
+place it lists; run `scripts/check` until it passes.
+**To fix a defect:** fix it, then run `scripts/check`. Read the rest of this file only when one
+of these commands sends you here.
+
 How this repository is laid out and what a change must meet. `CLAUDE.md` imports this file.
 Every feature has an entry in [docs/features.toml](docs/features.toml) (readable as
 [docs/features.md](docs/features.md)) that says where its code, tests and document are, what a
@@ -18,7 +23,7 @@ change to it must also touch, and how to prove it works.
 | `window/test_*.py` | The bar's tests (standard library `unittest`) |
 | `.claude-plugin/plugin.json` | The plugin manifest and its version |
 | `.github/` | CI workflows, `.github/check-version.sh` and the pull request template |
-| `scripts/` | The repository checks: the map check, the doc check and the verify walk |
+| `scripts/` | The repository checks (the map check, the doc check and the verify walk), `scripts/check`, which runs them, and `scripts/new`, which starts a feature |
 | `docs/features.toml` | The feature map and the kind of every document |
 | `verify/` | One file per feature: how to reach it, drive it and prove it works |
 
@@ -39,7 +44,7 @@ Every Markdown file is listed with its kind in the `[documents]` table of `docs/
 
 - One entry per feature the code enumerates. `scripts/map_check.py` reads the list from the code
   (the `Action` union, the `command.run`, `tool.call` and `ui.render` handlers, the modules in
-  `window/`, the scripts in `.github/` and `scripts/`) and fails when the map disagrees.
+  `window/`, the `.sh` and `.py` scripts in `.github/` and `scripts/`) and fails when the map disagrees.
 - `kind` is required; one entry of each kind carries `exemplar = true`, the starting example.
 - `change` is the recipe: every place a change to the feature must also touch.
 - A path may end in `#anchor`, text that must appear in the file. Several features share
@@ -74,9 +79,10 @@ Every Markdown file is listed with its kind in the `[documents]` table of `docs/
 
 ## How to build a new feature
 
-**How to build a new feature.** Decide its `kind`, then open the entry in `docs/features.toml` with
-that `kind` and `exemplar = true`. Copy its structure: its files, its tests, its document and its
-`verify` file. Touch every place in its `change` list. Add your feature's entry to the map.
+**How to build a new feature.** Decide its `kind` and run `scripts/new <kind> <id>`. It names the
+starting example of that kind, lists every place the change must touch, and writes the stub map
+entry and `verify` file. Copy the example's structure: its files, its tests, its document and its
+`verify` file. Touch every listed place, fill every stub, and run `scripts/check` until it passes.
 
 ## When you fix a defect
 
@@ -88,10 +94,15 @@ its kind's example may replace it: move the `exemplar` mark in the same pull req
 
 ## Checks
 
+Run `scripts/check` (or `python scripts/check`) before a pull request. It runs the map check, the
+doc check and, for the `verify/` files that differ from the main branch, the walk. Each failure ends
+with `fix:` and the one change that removes it: make that change and run it again. The checkers'
+source is not needed.
+
 | CI job | Runs on | Locally |
 |---|---|---|
 | `version` (`.github/check-version.sh`) | every pull request | `bash .github/check-version.sh origin/main` after committing |
-| `map-check` (`scripts/map_check.py`) | every pull request | `python scripts/map_check.py` and `python scripts/test_map_check.py` |
+| `map-check` (`scripts/map_check.py`) | every pull request | `python scripts/map_check.py` and `python scripts/test_map_check.py`; `python scripts/test_commands.py` tests `scripts/check` and `scripts/new` |
 | `doc-check` (`scripts/doc_check.py`) | every pull request | `python scripts/doc_check.py` and `python scripts/test_doc_check.py` |
 | `verify` (`scripts/verify_walk.py`) | weekly, by hand, and on pull requests that touch `verify/` or the walk | `python scripts/verify_walk.py [id ...]`, then `python scripts/test_verify_walk.py` |
 | `mod-tests` (`.github/workflows/mod-tests.yml`) | every pull request, on Linux, macOS and Windows | `claude plugin test .` |
