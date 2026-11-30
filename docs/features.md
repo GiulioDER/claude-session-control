@@ -14,9 +14,9 @@ Generated from `docs/features.toml` by `python scripts/map_check.py --write`. Ed
 
 | id | summary | starting example | verify |
 |---|---|---|---|
-| `activity` | The scanner: counts a session as working from its transcript, subagents and background tasks | yes | [verify/activity.md](../verify/activity.md) |
+| `activity` | The scanner: counts a session as working from its transcript, subagents and background tasks, and lists the ones waiting on the user | yes | [verify/activity.md](../verify/activity.md) |
 | `desktop` | The Windows and macOS sides of the bar: the Claude window, its colour and the config numbers |  | [verify/desktop.md](../verify/desktop.md) |
-| `titlebar` | The bar window docked in the title bar: keys, count, confirm prompt and heartbeat |  | [verify/titlebar.md](../verify/titlebar.md) |
+| `titlebar` | The bar window docked in the title bar: keys, count, waiting timer and list, confirm prompt and heartbeat |  | [verify/titlebar.md](../verify/titlebar.md) |
 
 ## command
 
