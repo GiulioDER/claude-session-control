@@ -288,6 +288,8 @@ test('Pause messages each running session once; Resume on one press messages the
   const resumed = calls.filter(c => c.tool.endsWith('send_message'))
   expect(resumed.map(c => c.session_id)).toEqual(['local_a', 'local_b'])
   expect(resumed[0]?.message).toContain('RESUME')
+  // Red proof 2026-11-30: resumeText without its cut-off subagent sentence fails here.
+  expect(resumed[0]?.message).toContain('start a fresh one for its task instead of resuming the old one')
   expect(store.get('paused')).toEqual([])
   await ui.unmount()
 })

@@ -51,7 +51,7 @@ LOG_LIMIT_BYTES = 200_000
 TITLE_WIDTH = 360
 # What each waiting reason from activity.py and the mod reads as in the list.
 REASONS = {"question": "question", "plan": "plan to approve", "permission": "permission",
-           "wrap-up": "next step", "reply": "question in reply"}
+           "wrap-up": "next step", "reply": "question in reply", "stuck": "stuck: queue not moving"}
 
 def read_status(path: Path) -> dict | None:
     try:
