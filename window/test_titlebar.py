@@ -340,6 +340,19 @@ class BarTest(unittest.TestCase):
                          ["Waiting on you", "5m Session 1 (question)", "30s Session 0 (question)"])
         self.bar.toggle_log()
 
+    def test_a_stuck_session_is_named_as_stuck(self) -> None:
+        """Invariant: a session the scanner found stuck reads as stuck in the popup, not as a bare code.
+
+        Red proof 2026-11-30 by mutation of titlebar.REASONS: without the "stuck" entry the line
+        reads "(stuck)" and `assertEqual` fails.
+        """
+        waiting = [{"sessionId": "local_a", "title": "Audit", "since": time.time() * 1000 - 600_000, "reason": "stuck"}]
+        self.bar.status = dict(self.bar.status, updatedAt=time.time() * 1000, waiting=waiting)
+        self.bar.toggle_log()
+        lines = [" ".join(t.split()) for t in self.popup_text(self.bar.log_window) if "Audit" in t]
+        self.assertEqual(lines, ["10m Audit (stuck: queue not moving)"])
+        self.bar.toggle_log()
+
     def chimes(self) -> list[int]:
         played: list[int] = []
         self.bar.desktop.chime = lambda: played.append(1)

@@ -460,5 +460,77 @@ class ScanTest(unittest.TestCase):
         self.assertEqual(activity.scan(roots, time.time()), [])
 
 
+
+def turn_end(at: float) -> dict:
+    return {"type": "system", "subtype": "stop_hook_summary", "timestamp": stamp(at)}
+
+
+def queued(at: float, operation: str = "enqueue") -> dict:
+    return {"type": "queue-operation", "operation": operation, "timestamp": stamp(at)}
+
+
+class StuckTest(unittest.TestCase):
+    """A session whose turn ended and whose queue then stopped moving is listed as stuck.
+
+    The fixture copies the shape of the freeze seen on 2026-11-30: the turn ended, an item was
+    queued 54 s later, the user's edits to queued messages showed as dequeue and enqueue pairs,
+    and no user or assistant entry followed for 29 minutes. The real transcript, cut during the
+    freeze, gave 20:04:43, the moment the first item was queued.
+
+    Red proof, recorded 2026-11-30 on a scratch copy of activity.py:
+    - find_waiting() without the stuck branch: test_a_frozen_queue_is_listed_as_stuck fails, [] listed.
+    - transcript_stuck() not resetting on a user or assistant entry: test_a_taken_item_is_not_stuck fails.
+    - transcript_stuck() ignoring dequeue: test_items_taken_back_are_not_stuck fails.
+    - find_waiting() without the STUCK_SECONDS age test: test_a_queue_only_seconds_old_is_not_stuck fails.
+    - transcript_stuck() counting enqueues while a turn runs: test_a_long_tool_call_is_not_stuck fails.
+    """
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.layout = Layout(Path(self.tmp.name))
+        self.layout.session("local_a", "cli-a", title="A")
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def stuck(self, entries: list[dict]) -> list[dict]:
+        self.layout.conversation("cli-a", entries)
+        waiting = activity.report(self.layout.roots, NOW, self.layout.bridge)["waiting"]
+        return [w for w in waiting if w["reason"] == "stuck"]
+
+    def frozen(self) -> list[dict]:
+        return [
+            {"type": "assistant", "timestamp": stamp(NOW - 1801)},
+            turn_end(NOW - 1800),
+            queued(NOW - 1746),
+            queued(NOW - 1582),
+            queued(NOW - 1340, "dequeue"),
+            queued(NOW - 1339),
+        ]
+
+    def test_a_frozen_queue_is_listed_as_stuck(self) -> None:
+        self.assertEqual(self.stuck(self.frozen()),
+                         [{"sessionId": "local_a", "title": "A", "since": int((NOW - 1746) * 1000), "reason": "stuck"}])
+
+    def test_a_taken_item_is_not_stuck(self) -> None:
+        self.assertEqual(self.stuck(self.frozen() + [{"type": "user", "timestamp": stamp(NOW - 1330)}]), [])
+
+    def test_items_taken_back_are_not_stuck(self) -> None:
+        entries = [turn_end(NOW - 1800), queued(NOW - 1700), queued(NOW - 1690, "dequeue")]
+        self.assertEqual(self.stuck(entries), [])
+
+    def test_a_queue_only_seconds_old_is_not_stuck(self) -> None:
+        self.assertEqual(self.stuck([turn_end(NOW - 100), queued(NOW - 60)]), [])
+
+    def test_a_long_tool_call_is_not_stuck(self) -> None:
+        """A message queued behind a turn still running is waiting its turn, not stuck."""
+        entries = [{"type": "assistant", "timestamp": stamp(NOW - 1800)}, queued(NOW - 1700)]
+        self.assertEqual(self.stuck(entries), [])
+
+    def test_readme_states_the_stuck_window(self) -> None:
+        readme = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
+        self.assertIn(f"not taken for {int(activity.STUCK_SECONDS // 60)} minutes", readme)
+
+
 if __name__ == "__main__":
     unittest.main()

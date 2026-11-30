@@ -11,7 +11,7 @@ Your cat has decided to show the pit-bull neighbour who's castrated?
 
 Use **SessionControl**. Life calls, you press pause. Life settles, you press play.
 
-- **▶ Resume** restarts every paused session from its handoff note, and the sessions that were working when the app crashed.
+- **▶ Resume** restarts every paused session from its handoff note, and the sessions that were working when the app crashed. A subagent that was cut off is started afresh rather than revived.
 - **❚❚ Pause** tells every working session to finish its current step, write a handoff note to `~/.claude/handoff/`, and wait.
 - **■ Stop** interrupts every working session and tells it to stop its subagents and background tasks. It asks for confirmation first.
 - **● Count** shows working sessions and their subagents separately, for example "2 working · 1 subagent". Click it for the log.
@@ -46,7 +46,7 @@ That is all. The first desktop session you open takes control and the bar appear
 - **The bridge** is a few files in `~/.claude/session-control/`: the mod writes `status.json` and `lease.json` (which session controls); the bar writes `command.json` when a key is pressed, `activity.json` (the scan), `bar.json` (its heartbeat) and `bar.log`, the place to look when the bar does not appear or misbehaves: it records each show and hide with its reason, and a `wrong:` line whenever the bar is drawn above another app that is in front. `config.json` holds your options.
 - **The pane** is the mod's own view inside the app (the `ui.render` handler in `hooks/register.tsx`): the same count, Pause, Resume and Stop buttons, the last error and the log, and a line saying when another session controls the bar.
 - **The status tool** (`mcp__session-control__status`) lets an agent in any session diagnose the bar: it polls the sessions at once and returns the bar state, the last error and the bridge folder.
-- **The scanner** (`window/activity.py`) counts a session as working when its transcript, a running subagent or a background task wrote in the last 2 minutes (10 for a subagent that has not finished).
+- **The scanner** (`window/activity.py`) counts a session as working when its transcript, a running subagent or a background task wrote in the last 2 minutes (10 for a subagent that has not finished). It also lists a session as **stuck** when its turn ended and items queued after it were not taken for 3 minutes, so a frozen session shows up in the bar's list.
 - **Waiting** is decided inside each session, because the app's session tools report only whether a turn is running. The mod in every session writes `waiting-<id>.json` to the bridge folder: waiting from the moment a question (AskUserQuestion) or plan (ExitPlanMode) opens until it returns; from the moment a permission prompt is shown until a tool of that agent reports back or the agent makes its next request; and from the end of a turn whose wrap-up asked a question or said it was blocked, or whose answer ends with a question, until the next turn starts. For a session whose mod has not written that file yet (one that started before this version), the scanner reads the end of its transcript for the same signs. A session counts as waiting only if it started waiting in the last 8 hours, and a waiting session is not also counted as working.
 
 ## Options

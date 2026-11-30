@@ -136,6 +136,10 @@ function resumeText(id: string): string {
     `Read ~/.claude/handoff/${id}.md if it exists and continue from its next steps.`,
     'If it does not exist (the app may have crashed), read the end of this conversation',
     'and continue the task that was in progress.',
+    // Stands in for a Claude Code bug seen 2026-11-30: a session that resumed a subagent cut off
+    // by an app close stopped taking new turns. Remove once resuming such a subagent is safe.
+    'If a subagent or background task from before was cut off, start a fresh one for its task',
+    'instead of resuming the old one.',
   ].join(' ')
 }
 

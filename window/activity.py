@@ -41,6 +41,10 @@ TAIL_BYTES = 65536
 # request records come between (one session's last turn spanned 1.2 MB, seen 2026-11-30).
 WAIT_TAIL_MAX_BYTES = 4 * 1024 * 1024
 WAIT_HOURS = 8
+# An idle session takes a queued item within a second (enqueue 20:33:02, taken 20:33:03 on
+# 2026-11-30); the freeze seen that day left one untaken for 29 minutes.
+STUCK_SECONDS = 180.0
+STUCK_TAIL_BYTES = 262_144
 PERSON_TOOLS = {"AskUserQuestion": "question", "ExitPlanMode": "plan"}
 WRAP_UP = "mcp__ccd_turn__wrap_up"
 
@@ -374,6 +378,56 @@ def cached_wait(path: Path, seen: dict[Path, tuple[tuple[int, int], Wait | None]
     return cached[1]
 
 
+def transcript_stuck(path: Path) -> float | None:
+    """When an idle session's queue stopped moving, or None.
+
+    The signature seen on 2026-11-30: the turn ended (a stop_hook_summary entry), items were
+    queued after it, and no user or assistant entry ever followed, only more queue operations
+    (an edit to a queued message shows as a dequeue and an enqueue). A session busy in a long
+    tool call does not match, since its turn has not ended.
+    """
+    try:
+        with path.open("rb") as handle:
+            handle.seek(max(0, path.stat().st_size - STUCK_TAIL_BYTES))
+            tail = handle.read().decode("utf-8", errors="replace")
+    except OSError:
+        return None
+    idle = False
+    pending = 0
+    first: float | None = None
+    for line in tail.splitlines():
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        kind = entry.get("type")
+        if kind in ("user", "assistant"):
+            idle, pending, first = False, 0, None
+        elif kind == "system" and entry.get("subtype") == "stop_hook_summary":
+            idle, pending, first = True, 0, None
+        elif kind == "queue-operation" and idle:
+            operation = entry.get("operation")
+            if operation == "enqueue":
+                pending += 1
+                if first is None:
+                    first = entry_time(entry)
+            elif operation == "dequeue" and pending > 0:
+                pending -= 1
+    return first if idle and pending > 0 else None
+
+
+def entry_time(entry: dict) -> float | None:
+    stamp = entry.get("timestamp")
+    if not isinstance(stamp, str):
+        return None
+    try:
+        return datetime.fromisoformat(stamp).timestamp()
+    except ValueError:
+        return None
+
+
 def read_marks(bridge: Path | None) -> dict[str, Wait | None]:
     """Each session's own word, by transcript id: the waiting-<id>.json files its mod writes."""
     marks: dict[str, Wait | None] = {}
@@ -392,7 +446,9 @@ def read_marks(bridge: Path | None) -> dict[str, Wait | None]:
     return marks
 
 
-def find_waiting(roots: Roots, sessions: list[Session], bridge: Path | None, since_at_least: float) -> list[dict]:
+def find_waiting(
+    roots: Roots, sessions: list[Session], bridge: Path | None, since_at_least: float, now: float | None = None
+) -> list[dict]:
     """Every unarchived session waiting on the user since since_at_least or later, oldest first.
 
     Its mod's word wins over its transcript. A session that has asked for weeks is not one
@@ -405,6 +461,11 @@ def find_waiting(roots: Roots, sessions: list[Session], bridge: Path | None, sin
     waiting = []
     for session in sessions:
         if session.is_archived:
+            continue
+        transcripts = [t for cli_id in session.cli_ids for t in projects.get(f"{cli_id}.jsonl", [])]
+        stuck = [s for s in (transcript_stuck(t) for t in transcripts) if s is not None]
+        if now is not None and stuck and now - min(stuck) >= STUCK_SECONDS:
+            waiting.append({"sessionId": session.local_id, "title": session.title, "since": int(min(stuck) * 1000), "reason": "stuck"})
             continue
         marked = [cli_id for cli_id in session.cli_ids if cli_id in marks]
         if marked:
@@ -435,5 +496,5 @@ def report(roots: Roots, now: float, bridge: Path | None = None, wait_hours: flo
             for s in scan(roots, now, sessions)
         ],
         "sessions": [{"sessionId": s.local_id, "cliIds": sorted(s.cli_ids)} for s in sessions if not s.is_archived],
-        "waiting": find_waiting(roots, sessions, bridge, now - wait_hours * 3600),
+        "waiting": find_waiting(roots, sessions, bridge, now - wait_hours * 3600, now),
     }
