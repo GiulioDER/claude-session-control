@@ -418,6 +418,24 @@ def transcript_stuck(path: Path) -> float | None:
     return first if idle and pending > 0 else None
 
 
+# path -> ((st_mtime_ns, st_size), since): a stuck transcript does not change, so each scan
+# re-reads only the transcripts that did.
+_stucks: dict[Path, tuple[tuple[int, int], float | None]] = {}
+
+
+def cached_stuck(path: Path, seen: dict[Path, tuple[tuple[int, int], float | None]]) -> float | None:
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    key = (stat.st_mtime_ns, stat.st_size)
+    cached = _stucks.get(path)
+    if cached is None or cached[0] != key:
+        cached = (key, transcript_stuck(path))
+    seen[path] = cached
+    return cached[1]
+
+
 def entry_time(entry: dict) -> float | None:
     stamp = entry.get("timestamp")
     if not isinstance(stamp, str):
@@ -458,12 +476,13 @@ def find_waiting(
     marks = read_marks(bridge)
     projects = index_children(roots.projects)
     seen: dict[Path, tuple[tuple[int, int], Wait | None]] = {}
+    seen_stuck: dict[Path, tuple[tuple[int, int], float | None]] = {}
     waiting = []
     for session in sessions:
         if session.is_archived:
             continue
         transcripts = [t for cli_id in session.cli_ids for t in projects.get(f"{cli_id}.jsonl", [])]
-        stuck = [s for s in (transcript_stuck(t) for t in transcripts) if s is not None]
+        stuck = [s for s in (cached_stuck(t, seen_stuck) for t in transcripts) if s is not None]
         if now is not None and stuck and now - min(stuck) >= STUCK_SECONDS:
             waiting.append({"sessionId": session.local_id, "title": session.title, "since": int(min(stuck) * 1000), "reason": "stuck"})
             continue
@@ -478,6 +497,8 @@ def find_waiting(
             waiting.append({"sessionId": session.local_id, "title": session.title, "since": int(since * 1000), "reason": reason})
     _waits.clear()
     _waits.update(seen)
+    _stucks.clear()
+    _stucks.update(seen_stuck)
     return sorted(waiting, key=lambda w: w["since"])
 
 
