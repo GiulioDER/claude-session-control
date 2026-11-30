@@ -35,6 +35,7 @@ DANGER = "#c9483f"
 OK = "#5fa86a"
 IDLE = "#6b6b6b"
 WARN = "#d9a557"
+ASKING = "#6a9fd8"
 
 BAR_HEIGHT = 32
 MIN_LEFT_GAP = 560
@@ -47,6 +48,10 @@ COMMAND_TTL_SECONDS = 15.0
 SCAN_SECONDS = 3.0
 EXIT_AFTER_SECONDS = 15.0
 LOG_LIMIT_BYTES = 200_000
+TITLE_WIDTH = 360
+# What each waiting reason from activity.py and the mod reads as in the list.
+REASONS = {"question": "question", "plan": "plan to approve", "permission": "permission",
+           "wrap-up": "next step", "reply": "question in reply"}
 
 def read_status(path: Path) -> dict | None:
     try:
@@ -75,10 +80,22 @@ def scan_forever(folder: Path) -> None:
     roots = activity.default_roots()
     while True:
         try:
-            write_json(folder / "activity.json", activity.report(roots, time.time()))
+            write_json(folder / "activity.json", activity.report(roots, time.time(), folder, config_number(folder, "waitingHours", activity.WAIT_HOURS)))
         except Exception as err:  # noqa: BLE001 a failed scan must not end the thread; the next one retries
             print(f"activity scan failed: {err}", file=sys.stderr, flush=True)
         time.sleep(SCAN_SECONDS)
+
+
+def waited(seconds: float) -> str:
+    """How long a session has waited, short enough for the bar: 40s, 4m, 1h 05m, 2d 3h."""
+    s = max(0, int(seconds))
+    if s < 60:
+        return f"{s}s"
+    if s < 3600:
+        return f"{s // 60}m"
+    if s < 86400:
+        return f"{s // 3600}h {s % 3600 // 60:02d}m"
+    return f"{s // 86400}d {s % 86400 // 3600}h"
 
 
 def write_command(folder: Path, action: str) -> str:
@@ -114,7 +131,7 @@ SUPERSAMPLE = 4
 
 # Fixed layout in base pixels: the window never changes size, so nothing moves under the pointer.
 TEXT_LEFT = 8
-TEXT_WIDTH = 150
+TEXT_WIDTH = 190
 TEXT_RIGHT = TEXT_LEFT + TEXT_WIDTH
 HEAD_RIGHT = TEXT_RIGHT + 12
 DOT_LEFT = HEAD_RIGHT + 2
@@ -416,6 +433,12 @@ class Bar:
             return False
         return time.time() - self.status.get("updatedAt", 0) / 1000 <= OFFLINE_SECONDS
 
+    def waiting(self) -> list[dict]:
+        """The sessions waiting on the user, oldest first, as the controller last listed them."""
+        listed = (self.status or {}).get("waiting") or []
+        found = [w for w in listed if isinstance(w, dict) and isinstance(w.get("since"), (int, float))]
+        return sorted(found, key=lambda w: w["since"])
+
     def headline(self) -> tuple[str, str]:
         if not self.is_online():
             return WARN, "controller offline"
@@ -430,6 +453,9 @@ class Bar:
         working = int(st.get("working", 0))
         subagents = int(st.get("subagents", 0))
         pending = int(st.get("pending", 0))
+        waiting = self.waiting()
+        if waiting:
+            return ASKING, f"{len(waiting)} waiting · {waited(time.time() - waiting[0]['since'] / 1000)} · {working} working"
         text = f"{working} working" + (f" · {subagents} subagent{'s' if subagents != 1 else ''}" if subagents else "")
         text += f" · {pending} paused" if pending else ""
         if not st.get("isScanned", False):
@@ -476,6 +502,15 @@ class Bar:
             self.log_window = None
             return
         top, inner, text = self.popup(12, 8)
+        waiting = self.waiting()
+        if waiting:
+            tk.Label(inner, text="Waiting on you", bg=self.bg, fg=ASKING, font=self.font, anchor="w").pack(fill="x")
+            for w in waiting:
+                title = fit(str(w.get("title") or w.get("sessionId", "")), self.font, TITLE_WIDTH)
+                reason = REASONS.get(str(w.get("reason")), str(w.get("reason", "")))
+                row = f"{waited(time.time() - w['since'] / 1000):>7}  {title}  ({reason})"
+                tk.Label(inner, text=row, bg=self.bg, fg=text, font=self.font, anchor="w", justify="left").pack(fill="x")
+            tk.Frame(inner, bg=self.muted, height=1).pack(fill="x", pady=6)
         lines = (self.status or {}).get("log", [])[-12:]
         error = (self.status or {}).get("error")
         if not lines and not error:

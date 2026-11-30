@@ -72,7 +72,12 @@ const commandReads = (n: number) =>
  * configSeq: the next reads of config.json answer these texts in turn, then the file itself.
  * holdSlowTicks: the 5 s timers (poll, lease) never fire after session start.
  */
-type Options = { configSeq?: string[]; holdSlowTicks?: boolean; onSleep?: (files: Map<string, string>) => void }
+type Options = {
+  configSeq?: string[]
+  holdSlowTicks?: boolean
+  onSleep?: (files: Map<string, string>) => void
+  onTool?: (tool: string, files: Map<string, string>) => void
+}
 
 function engine(on: Parameters<Body>[1], sessions: Row[], failFor: string[] = [], hold?: Hold, options: Options = {}) {
   const configSeq = options.configSeq ?? []
@@ -82,6 +87,7 @@ function engine(on: Parameters<Body>[1], sessions: Row[], failFor: string[] = []
   on('tool.call', async (_, e) => {
     const call = e as unknown as Call
     calls.push({ tool: call.tool, session_id: call.session_id, message: call.message, limit: call.limit, group: call.group })
+    options.onTool?.(call.tool, files)
     if (hold !== undefined && call.tool.endsWith('send_message')) {
       const pending = hold
       hold = undefined
@@ -146,6 +152,10 @@ function engine(on: Parameters<Body>[1], sessions: Row[], failFor: string[] = []
     return { value: undefined }
   })
   on('turn.start', (_, e) => e)
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+  on('classic.PermissionRequest', () => ({}))
+  on('classic.PostToolUse', () => ({}))
+  on('classic.PostToolUseFailure', () => ({}))
   on('session.id', () => ({ value: 'cli-me' }))
   on('env.get', (_, e) => ({ value: e.name === 'OS' ? system.os : system.home }))
   on('fs.exists', (_, e) => {
@@ -909,5 +919,165 @@ test('the status tool polls at once and reports the working sessions', async ($,
   const state = JSON.parse(String((out as { result?: unknown }).result))
   expect(state.bridge).toBe(BRIDGE)
   expect(state.view.working).toBe(before + 1)
+  stopTimers()
+})
+
+type Mark = { since: number | null; reason: string | null; kind?: string }
+
+const WAIT_FILE = `${BRIDGE}/waiting-cli-me.json`
+const markOf = (files: Map<string, string>): Mark => JSON.parse(String(files.get(WAIT_FILE) ?? '{"since":-1,"reason":"none"}'))
+const turn = { turnId: 't1', durationMs: 1, isAborted: false }
+
+async function startSession($: Parameters<Body>[0]) {
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+}
+
+/**
+ * Invariant: a session with a question open is waiting from the moment it asked until the
+ * answer returns, and only then.
+ * Red proof 2026-11-30 by mutation of register.tsx: `openCall` returning its key without
+ * calling `openWait` fails on `toEqual([{ since: NOW, reason: 'question', kind: 'call' }])`
+ * with `{ since: null, reason: null }` seen while the call was open.
+ */
+test('a question open in this session is written as waiting until it is answered', async ($, on) => {
+  const seen: Mark[] = []
+  const { files, stopTimers } = engine(on, fixture(), [], undefined, {
+    holdSlowTicks: true,
+    onTool: (tool, f) => {
+      if (tool === 'AskUserQuestion') seen.push(markOf(f))
+    },
+  })
+  await startSession($)
+  expect(markOf(files)).toEqual({ since: null, reason: null })
+
+  await $.tool.call({ tool: 'AskUserQuestion', questions: [] })
+  expect(seen).toEqual([{ since: NOW, reason: 'question', kind: 'call' }])
+  expect(markOf(files)).toEqual({ since: null, reason: null })
+  stopTimers()
+})
+
+/**
+ * Invariant: a turn that ends with a wrap-up question or a blocked wrap-up waits from its
+ * end until the next turn starts; a turn that ends with nothing pending does not wait.
+ * Red proof 2026-11-30 by mutation of register.tsx: the wrap-up hook setting `waits.asked`
+ * to false fails on `toEqual({ since: NOW + 2000, reason: 'wrap-up', kind: 'turn' })` with
+ * `{ since: null, reason: null }`; turn.start without `waits.turnEnd = undefined` fails on
+ * the last `toEqual` with the wrap-up mark still written.
+ */
+test('a turn ending on a wrap-up question waits until the next turn; a finished one does not', async ($, on) => {
+  const { files, stopTimers } = engine(on, fixture(), [], undefined, { holdSlowTicks: true })
+  await startSession($)
+
+  await $.turn.start({ turnId: 't1' } as never)
+  await $.tool.call({ tool: 'mcp__ccd_turn__wrap_up', recap: 'Done.' })
+  await $.turn.complete({ ...turn, answer: 'The fix is in.', reason: 'answer' })
+  expect(markOf(files)).toEqual({ since: null, reason: null })
+
+  await $.turn.start({ turnId: 't2' } as never)
+  await $.tool.call({ tool: 'mcp__ccd_turn__wrap_up', recap: 'Done.', ask: 'Push it?', actions: [] })
+  clock.now = NOW + 2000
+  await $.turn.complete({ ...turn, turnId: 't2', answer: 'The fix is in.', reason: 'answer' })
+  expect(markOf(files)).toEqual({ since: NOW + 2000, reason: 'wrap-up', kind: 'turn' })
+
+  await $.turn.start({ turnId: 't3' } as never)
+  await $.tool.call({ tool: 'mcp__ccd_turn__wrap_up', recap: 'Stuck.', blocked: true })
+  await $.turn.complete({ ...turn, turnId: 't3', answer: 'I need the key.', reason: 'answer' })
+  expect(markOf(files).reason).toBe('wrap-up')
+
+  await $.turn.start({ turnId: 't4' } as never)
+  expect(markOf(files)).toEqual({ since: null, reason: null })
+  stopTimers()
+})
+
+/**
+ * Invariant: an answer that ends by asking something waits; one that ends on a statement,
+ * or a turn the person interrupted, does not.
+ * Red proof 2026-11-30 by mutation of register.tsx: endsWithQuestion returning
+ * `text.includes('?')` fails on the first `toEqual` with the "Was it?" statement marked.
+ */
+test('an answer ending in a question waits; a statement or an interrupted turn does not', async ($, on) => {
+  const { files, stopTimers } = engine(on, fixture(), [], undefined, { holdSlowTicks: true })
+  await startSession($)
+
+  await $.turn.start({ turnId: 't1' } as never)
+  await $.turn.complete({ ...turn, answer: 'I checked "Was it?" in the log.\n\nIt was fine.', reason: 'answer' })
+  expect(markOf(files)).toEqual({ since: null, reason: null })
+
+  await $.turn.start({ turnId: 't2' } as never)
+  await $.turn.complete({ ...turn, turnId: 't2', answer: 'Two options.\n\n**Shall I open the PR?**\n', reason: 'aborted' })
+  expect(markOf(files)).toEqual({ since: null, reason: null })
+
+  await $.turn.start({ turnId: 't3' } as never)
+  await $.turn.complete({ ...turn, turnId: 't3', answer: 'Two options.\n\n**Shall I open the PR?**\n', reason: 'answer' })
+  expect(markOf(files)).toEqual({ since: NOW, reason: 'reply', kind: 'turn' })
+  stopTimers()
+})
+
+/**
+ * Invariant: a permission dialog shown in this session waits until a tool of that loop
+ * reports back; a dialog in a subagent is cleared by that subagent's report alone.
+ * Red proof 2026-11-30 by mutation of register.tsx: the PermissionRequest hook calling
+ * `next(e)` without `openWait` fails on the first `toEqual` with `{ since: null, ... }`;
+ * the PostToolUse hook closing every open wait, whatever its loop, fails on
+ * `toBe('permission')` with the subagent's dialog cleared by the main loop's report.
+ */
+test('a permission dialog waits until its loop reports back from a tool', async ($, on) => {
+  const { files, stopTimers } = engine(on, fixture(), [], undefined, { holdSlowTicks: true })
+  await startSession($)
+
+  await $.classic.PermissionRequest({ tool_name: 'Bash', tool_input: { command: 'ls' } })
+  expect(markOf(files)).toEqual({ since: NOW, reason: 'permission', kind: 'call' })
+  await $.classic.PostToolUse({ tool_name: 'Bash', tool_input: {}, tool_response: {}, tool_use_id: 'u1' } as never)
+  expect(markOf(files)).toEqual({ since: null, reason: null })
+
+  await $.classic.PermissionRequest({ tool_name: 'Bash', tool_input: {}, agent_id: 'a1' })
+  await $.classic.PostToolUse({ tool_name: 'Read', tool_input: {}, tool_response: {}, tool_use_id: 'u2' } as never)
+  expect(markOf(files).reason).toBe('permission')
+  await $.classic.PostToolUseFailure({ tool_name: 'Bash', tool_input: {}, tool_use_id: 'u3', error: 'x', agent_id: 'a1' } as never)
+  expect(markOf(files)).toEqual({ since: null, reason: null })
+  stopTimers()
+})
+
+/**
+ * Invariant: a session process that starts again keeps the question its last turn ended on,
+ * and drops a dialog or call that cannot have survived the restart.
+ * Red proof 2026-11-30 by mutation of register.tsx: restoreWait without the
+ * `saved.kind === 'turn'` check fails on the second `toEqual` with the old permission mark
+ * kept; restoreWait without its `waits.turnEnd = undefined` (the first draft of it) fails
+ * there too, the turn mark of the first start left in memory and the stale file unwritten.
+ */
+test('a restarted session keeps its turn-end question and drops an open dialog', async ($, on) => {
+  const { files, stopTimers } = engine(on, fixture(), [], undefined, { holdSlowTicks: true })
+  files.set(WAIT_FILE, JSON.stringify({ since: NOW - 60_000, reason: 'wrap-up', kind: 'turn' }))
+  await startSession($)
+  expect(markOf(files)).toEqual({ since: NOW - 60_000, reason: 'wrap-up', kind: 'turn' })
+
+  files.set(WAIT_FILE, JSON.stringify({ since: NOW - 60_000, reason: 'permission', kind: 'call' }))
+  await startSession($)
+  expect(markOf(files)).toEqual({ since: null, reason: null })
+  stopTimers()
+})
+
+/**
+ * Invariant: the controller hands the bar the waiting sessions in scope, oldest first, and
+ * counts them apart from the working ones.
+ * Red proof 2026-11-30 by mutation of register.tsx: poll() setting `working: running.length`
+ * fails on `toBe(1)` with 2 (local_b counted as working and waiting); findWorking without
+ * the `.sort` fails on `toEqual(['local_c', 'local_b'])` with the scan's order.
+ */
+test('the bar gets the waiting sessions in scope, oldest first, apart from the working ones', async ($, on) => {
+  const { files, stopTimers } = engine(on, fixture(), [], undefined, { holdSlowTicks: true })
+  const waiting = [
+    { sessionId: 'local_b', title: 'B', since: NOW - 60_000, reason: 'permission' },
+    { sessionId: 'local_gone', title: 'Gone', since: NOW - 900_000, reason: 'reply' },
+    { sessionId: 'local_c', title: 'C', since: NOW - 240_000, reason: 'wrap-up' },
+  ]
+  const sessions = ['local_a', 'local_b', 'local_c'].map(id => ({ sessionId: id, cliIds: [`cli-${id}`] }))
+  files.set(`${BRIDGE}/activity.json`, JSON.stringify({ scannedAt: NOW, working: [], sessions, waiting }))
+  await startSession($)
+
+  const status = JSON.parse(String(files.get(`${BRIDGE}/status.json`)))
+  expect(status.waiting.map((w: { sessionId: string }) => w.sessionId)).toEqual(['local_c', 'local_b'])
+  expect(status.working).toBe(1)
   stopTimers()
 })

@@ -279,6 +279,67 @@ class BarTest(unittest.TestCase):
         self.bar.confirm_stop()
         self.assertEqual(self.command(), "stop")
 
+    def wait_for(self, *ages: float) -> None:
+        now = time.time()
+        waiting = [{"sessionId": f"local_{i}", "title": f"Session {i}", "since": (now - age) * 1000, "reason": "question"}
+                   for i, age in enumerate(ages)]
+        self.bar.status = dict(self.bar.status, waiting=waiting)
+
+    def test_waiting_sessions_lead_the_headline_with_the_oldest_timer(self) -> None:
+        """Invariant: with sessions waiting, the headline counts them and shows how long the oldest
+        has waited, a timer that grows between controller polls.
+
+        Red proof 2026-11-30 by mutation of titlebar.headline: timing `waiting[-1]` (the newest)
+        fails on the first `assertEqual` with "2 waiting · 1m · 2 working".
+        """
+        self.wait_for(65, 245)
+        color, text = self.bar.headline()
+        self.assertEqual(text, "2 waiting · 4m · 2 working")
+        self.assertEqual(color, titlebar.ASKING)
+        real = titlebar.time.time
+        later = real() + 120
+        titlebar.time.time = lambda: later
+        self.bar.status = dict(self.bar.status, updatedAt=later * 1000)
+        try:
+            self.assertEqual(self.bar.headline()[1], "2 waiting · 6m · 2 working")
+        finally:
+            titlebar.time.time = real
+
+    def test_waited_reads_short(self) -> None:
+        """Invariant: a wait reads in the largest units that fit the bar.
+
+        Red proof 2026-11-30 by mutation of titlebar.waited: `s // 60` written `s // 3600`
+        in the minutes branch fails on the second `assertEqual` with "0m".
+        """
+        self.assertEqual(titlebar.waited(40), "40s")
+        self.assertEqual(titlebar.waited(4 * 60 + 59), "4m")
+        self.assertEqual(titlebar.waited(3600 + 5 * 60), "1h 05m")
+        self.assertEqual(titlebar.waited(2 * 86400 + 3 * 3600), "2d 3h")
+
+    def popup_text(self, window) -> list[str]:
+        texts, pending = [], [window]
+        while pending:
+            widget = pending.pop(0)
+            pending.extend(widget.winfo_children())
+            if isinstance(widget, titlebar.tk.Label):
+                texts.append(widget.cget("text"))
+        return texts
+
+    def test_a_click_on_the_count_lists_the_waiting_sessions(self) -> None:
+        """Invariant: the count's popup lists each waiting session by title with its wait, oldest first.
+
+        Red proof 2026-11-30 by mutation of titlebar.toggle_log: the waiting block removed
+        fails on `assertEqual` with [] (no waiting line in the popup).
+        """
+        self.wait_for(30, 300)
+        self.bar.canvas.event_generate("<ButtonPress-1>", x=titlebar.TEXT_LEFT + 4, y=titlebar.BAR_HEIGHT // 2)
+        self.bar.root.update()
+        self.assertIsNotNone(self.bar.log_window)
+        lines = [t for t in self.popup_text(self.bar.log_window) if "Session" in t or "Waiting" in t]
+        self.assertEqual([" ".join(line.split()) for line in lines],
+                         ["Waiting on you", "5m Session 1 (question)", "30s Session 0 (question)"])
+        self.bar.toggle_log()
+
     def test_heartbeat_is_written_each_tick(self) -> None:
         """Invariant: the bar tells the mod it is alive, so the mod does not launch a second one."""
         self.bar.follow()
