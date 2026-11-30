@@ -1,0 +1,25 @@
+name: mod-tests
+
+# The mod's tests (claude plugin test .) on every platform they must hold on: the plugin targets
+# Windows and macOS, and Linux is where a host-specific fixture shows first. They drive a faked
+# engine, so unlike the bar's tests they need no desktop session (AGENTS.md, "Checks").
+on:
+  pull_request:
+    branches: [main]
+
+jobs:
+  mod-tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Claude Code, for claude plugin test
+        run: npm install -g @anthropic-ai/claude-code@2.1.323
+      - name: The mod's tests
+        run: claude plugin test .
