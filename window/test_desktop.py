@@ -33,6 +33,7 @@ from desktop import (  # noqa: E402 same reason
     config_number,
     run_command,
 )
+import desktop as desktop_module  # noqa: E402 same reason
 
 
 class Clock:
@@ -62,6 +63,21 @@ class MacDesktopTest(unittest.TestCase):
         self.assertEqual(mac.find_claude(), "claude")
         self.assertEqual(mac.bounds("claude"), Rect(80, 25, 1520, 900))
         self.assertFalse(mac.is_hidden("claude"))
+
+    def test_chime_plays_a_system_sound_without_waiting(self) -> None:
+        """Invariant: on macOS the chime starts afplay on a system sound and returns at once.
+
+        Red proof 2026-11-30 by mutation of MacDesktop.chime: a body that starts nothing
+        fails on `assertEqual` with [] started.
+        """
+        started: list[list[str]] = []
+        real = desktop_module.subprocess.Popen
+        desktop_module.subprocess.Popen = lambda argv, **_kw: started.append(argv)
+        try:
+            MacDesktop(Recorded(""), Clock()).chime()
+        finally:
+            desktop_module.subprocess.Popen = real
+        self.assertEqual(started, [["afplay", "/System/Library/Sounds/Glass.aiff"]])
 
     def test_no_claude_window(self) -> None:
         mac = MacDesktop(Recorded("none|Finder"), Clock())

@@ -15,7 +15,7 @@ Use **SessionControl**. Life calls, you press pause. Life settles, you press pla
 - **❚❚ Pause** tells every working session to finish its current step, write a handoff note to `~/.claude/handoff/`, and wait.
 - **■ Stop** interrupts every working session and tells it to stop its subagents and background tasks. It asks for confirmation first.
 - **● Count** shows working sessions and their subagents separately, for example "2 working · 1 subagent". Click it for the log.
-- **Waiting on you** puts the sessions that need you first, with how long the oldest has waited, for example "1 waiting · 4m · 2 working", and the dot turns blue. A session waits when it has a question or a plan open for you, shows a permission prompt, or ended its turn asking something; a session that simply finished does not. Click the count for the list: each waiting session by title, how long it has waited and why, oldest first.
+- **Waiting on you** puts the sessions that need you first, with how long the oldest has waited, for example "1 waiting · 4m · 2 working", and the dot turns blue. A session waits when it has a question or a plan open for you, shows a permission prompt, or ended its turn asking something; a session that simply finished does not. Click the count for the list: each waiting session by title, how long it has waited and why, oldest first. The bar plays the system's notification sound once when a session starts waiting, even while the Claude window is minimized; it stays silent while the wait goes on and for sessions that finish or keep working.
 
 **Available for Windows and macOS.** Windows is tested live; macOS is experimental and not yet tested on a Mac.
 
@@ -54,6 +54,7 @@ That is all. The first desktop session you open takes control and the bar appear
 - To limit the bar to one sidebar group, write `{"group": "Group name"}` to `~/.claude/session-control/config.json`. Remove the `"group"` key to control every session again. With a group set, the controller's own session is left out, since the app's list never shows a session to itself.
 - If the bar sits in the wrong place, set `barRight` (pixels from the window's right edge) and `barTop` in the same file.
 - To see sessions that have waited longer than 8 hours, set `waitingHours` in the same file, for example `{"waitingHours": 48}`.
+- To turn the sound off, set `"sound": false` in the same file.
 - If the desktop app does not find the right Python, set `python` in the same file to its full path, for example `{"python": "/opt/homebrew/bin/python3"}`.
 
 ## Requirements
@@ -68,6 +69,7 @@ That is all. The first desktop session you open takes control and the bar appear
 - A session counts as working until 2 minutes after its last activity (10 while a subagent has not reported that it finished), so the count drops to 0 with that delay.
 - The bar hides while the Claude window is too narrow to hold it clear of the window's own buttons; a smaller `barRight` makes room.
 - No event marks the moment you click Allow on a permission prompt, so a session reads as waiting until the tool you allowed reports back: a long command you approved shows as waiting while it runs.
+- A wait that is already open when the bar starts makes no sound: the bar cannot tell how long ago it began to be news. On macOS the sound is `afplay` playing Glass, untested on a Mac.
 - An answer counts as asking only when its last line ends with a question mark; "Tell me what to change" does not.
 - A session that started before this version is judged from its transcript until it starts again, and a transcript does not show a permission prompt, so those sessions show a prompt as working.
 - The scanner reads the app's internal files. An app update that changes their layout makes it count only sessions in a turn, except that a subagent whose finished marker moves keeps counting for up to 10 minutes.

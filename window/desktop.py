@@ -58,6 +58,7 @@ class Desktop(Protocol):
     def bounds(self, handle) -> Rect: ...
     def attach(self, widget, handle) -> None: ...
     def background(self, left: int, y: int) -> str | None: ...
+    def chime(self) -> None: ...
 
 
 @functools.cache
@@ -224,6 +225,12 @@ class WindowsDesktop:
             self.user32.ReleaseDC(0, screen)
         return colour_hex(near) if near == far else None
 
+    def chime(self) -> None:
+        """The system's own notification sound, played without holding up the bar."""
+        import winsound  # Windows only: the module does not exist on macOS
+
+        winsound.PlaySound("SystemAsterisk", winsound.SND_ALIAS | winsound.SND_ASYNC)
+
 
 def colour_hex(value: int) -> str:
     """A COLORREF (0x00bbggrr) as #rrggbb."""
@@ -257,6 +264,8 @@ return "window|" & frontName & "|" & x & "|" & y & "|" & w & "|" & h
 # The bar's own process is frontmost while it is being clicked; that must not hide it.
 MAC_SHOWN_WITH = {"Claude", "Python", "python3", "Python3"}
 
+
+MAC_CHIME = "/System/Library/Sounds/Glass.aiff"
 
 class MacDesktop:
     font_family = "Helvetica Neue"
@@ -324,6 +333,10 @@ class MacDesktop:
             self.appearance = "#262624" if dark else "#efeeea"
         return self.appearance
 
+    def chime(self) -> None:
+        """A system sound, played by afplay in its own process so the bar does not wait for it."""
+        subprocess.Popen(["afplay", MAC_CHIME], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
 
 def choose_desktop() -> Desktop:
     if sys.platform == "win32":
@@ -331,6 +344,16 @@ def choose_desktop() -> Desktop:
     if sys.platform == "darwin":
         return MacDesktop()
     raise SystemExit(f"SessionControl's bar supports Windows and macOS, not {sys.platform}")
+
+
+def config_flag(folder: Path, key: str, default: bool) -> bool:
+    """A switch from config.json (sound); anything but true or false keeps the default."""
+    try:
+        config = json.loads((folder / "config.json").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return default
+    value = config.get(key) if isinstance(config, dict) else None
+    return value if isinstance(value, bool) else default
 
 
 def config_number(folder: Path, key: str, default: int) -> int:

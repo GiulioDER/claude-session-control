@@ -948,7 +948,6 @@ test('a question open in this session is written as waiting until it is answered
     },
   })
   await startSession($)
-  expect(markOf(files)).toEqual({ since: null, reason: null })
 
   await $.tool.call({ tool: 'AskUserQuestion', questions: [] })
   expect(seen).toEqual([{ since: NOW, reason: 'question', kind: 'call' }])
@@ -1054,6 +1053,24 @@ test('a restarted session keeps its turn-end question and drops an open dialog',
 
   files.set(WAIT_FILE, JSON.stringify({ since: NOW - 60_000, reason: 'permission', kind: 'call' }))
   await startSession($)
+  expect(markOf(files)).toEqual({ since: null, reason: null })
+  stopTimers()
+})
+
+/**
+ * Invariant: a session's first start under this version writes no waiting file, so the
+ * scanner keeps reading its transcript, which may hold a question asked under the old
+ * version; the first turn it starts writes the file.
+ * Red proof 2026-11-30 by mutation of register.tsx: restoreWait without the `$.fs.exists`
+ * return fails on `toBe(false)` with the file written as `{ since: null, reason: null }`,
+ * which would hide that question from the scanner.
+ */
+test('a first start under this version leaves the transcript to decide until its first turn', async ($, on) => {
+  const { files, stopTimers } = engine(on, fixture(), [], undefined, { holdSlowTicks: true })
+  await startSession($)
+  expect(files.has(WAIT_FILE)).toBe(false)
+
+  await $.turn.start({ turnId: 't1' } as never)
   expect(markOf(files)).toEqual({ since: null, reason: null })
   stopTimers()
 })

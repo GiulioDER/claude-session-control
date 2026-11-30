@@ -114,7 +114,7 @@ verify   = "verify/desktop.md"
 
 [features.titlebar]
 kind     = "bar-module"
-summary  = "The bar window docked in the title bar: keys, count, waiting timer and list, confirm prompt and heartbeat"
+summary  = "The bar window docked in the title bar: keys, count, waiting timer, list and sound, confirm prompt and heartbeat"
 code     = ["window/titlebar.pyw"]
 tests    = ["window/test_titlebar.py"]
 docs     = ["README.md#**The bar**"]

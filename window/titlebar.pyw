@@ -23,7 +23,7 @@ if sys.version_info < (3, 11):
     sys.exit(2)
 
 import activity  # noqa: E402 the version check above must run before this import
-from desktop import Desktop, choose_desktop, config_number, replace  # noqa: E402 as above
+from desktop import Desktop, choose_desktop, config_flag, config_number, replace  # noqa: E402 as above
 
 BG = "#191919"
 BORDER = "#303030"
@@ -293,6 +293,8 @@ class Bar:
         self.missing_since: float | None = None
         self.is_closed = False
         self.dots: dict[str, tk.PhotoImage] = {}
+        # Each wait the bar has seen, by session and start; None until the first status read.
+        self.announced: set[tuple[str, float]] | None = None
         step = KEY_WIDTH + KEY_GAP
         self.pills = {
             "resume": Key("resume", "play", KEYS_LEFT),
@@ -439,6 +441,16 @@ class Bar:
         found = [w for w in listed if isinstance(w, dict) and isinstance(w.get("since"), (int, float))]
         return sorted(found, key=lambda w: w["since"])
 
+    def announce(self) -> None:
+        """One sound for each wait that began since the last read; none for waits open when the bar started."""
+        if not self.is_online():
+            return
+        current = {(str(w.get("sessionId")), w["since"]) for w in self.waiting()}
+        fresh = set() if self.announced is None else current - self.announced
+        self.announced = current | (self.announced or set())
+        if fresh and config_flag(self.folder, "sound", True):
+            self.desktop.chime()
+
     def headline(self) -> tuple[str, str]:
         if not self.is_online():
             return WARN, "controller offline"
@@ -536,6 +548,9 @@ class Bar:
         if time.time() - self.beat_at >= HEARTBEAT_SECONDS:
             self.beat_at = time.time()
             write_json(self.folder / "bar.json", {"pid": os.getpid(), "at": int(self.beat_at * 1000)})
+        # Read while hidden too: a session that starts waiting while Claude is minimized still sounds.
+        self.status = read_status(self.status_path)
+        self.announce()
         alive = self.owner is not None and self.desktop.is_alive(self.owner)
         owner = self.owner if alive else self.desktop.find_claude()
         if owner is None:
@@ -562,7 +577,6 @@ class Bar:
             self.desktop.attach(self.root, owner)
             self.place(slot)
             self.sample_background()
-            self.status = read_status(self.status_path)
             self.redraw()
 
     def run(self) -> None:

@@ -663,18 +663,22 @@ async function closeWait($: Api, key: string): Promise<void> {
   if (waits.calls.delete(key)) await writeWait($)
 }
 
-/** A process that restarts keeps the turn's question; an open dialog did not survive it. */
+/**
+ * A process that restarts keeps the turn's question; an open dialog did not survive it.
+ * With no file yet (the first start under this version) it writes none: a file would make
+ * the scanner trust this mod over the transcript, which may hold a question asked before.
+ */
 async function restoreWait($: Api): Promise<void> {
   const path = await waitPath($)
-  if (path === undefined) return
   waits.turnEnd = undefined
+  if (path === undefined || !(await $.fs.exists(path))) return
   try {
     const saved: unknown = JSON.parse(String(await $.fs.read(path)))
     if (isObject(saved) && saved.kind === 'turn' && typeof saved.since === 'number' && typeof saved.reason === 'string') {
       waits.turnEnd = { since: saved.since, reason: saved.reason }
     }
   } catch {
-    // No file yet, or one cut short: this session has nothing saved to keep.
+    // A file cut short holds nothing to keep; the write below replaces it.
   }
   await writeWait($)
 }
