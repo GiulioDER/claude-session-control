@@ -9,7 +9,9 @@ and `widget`). How a user opens it in the app is not written down anywhere in th
 ## Drive it
 
 ```verify
-claude plugin test . | grep -F "(pass) the count shows sessions that are working, archived ones left out"
+log=$(mktemp)
+claude plugin test . >"$log" 2>&1 || { cat "$log"; exit 1; }
+grep -F "(pass) the count shows sessions that are working, archived ones left out" "$log"
 ```
 
 It works when this exits 0. Nearly every test in `hooks/register.test.tsx` mounts the pane and

@@ -8,7 +8,9 @@ waiting ("Resume (2)"). Runs `doResume` in the controlling session.
 ## Drive it
 
 ```verify
-claude plugin test . | grep -F "(pass) Resume also restarts sessions that were working"
+log=$(mktemp)
+claude plugin test . >"$log" 2>&1 || { cat "$log"; exit 1; }
+grep -F "(pass) Resume also restarts sessions that were working" "$log"
 python window/test_titlebar.py BarTest.test_resume_sends_on_one_click
 ```
 

@@ -11,7 +11,9 @@ runs `doPause` in the controlling session (`hooks/register.tsx`); the bar reache
 The mod's test and the bar's test for Pause, against a faked engine and a temporary bridge folder:
 
 ```verify
-claude plugin test . | grep -F "(pass) Pause messages each running session once"
+log=$(mktemp)
+claude plugin test . >"$log" 2>&1 || { cat "$log"; exit 1; }
+grep -F "(pass) Pause messages each running session once" "$log"
 python window/test_titlebar.py BarTest.test_pause_sends_on_one_click
 ```
 

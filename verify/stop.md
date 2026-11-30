@@ -8,7 +8,9 @@ pane, which turns into "Confirm stop" for 3 seconds. The second press runs `doSt
 ## Drive it
 
 ```verify
-claude plugin test . | grep -F "(pass) one press on Stop interrupts nothing; a second press stops every running session"
+log=$(mktemp)
+claude plugin test . >"$log" 2>&1 || { cat "$log"; exit 1; }
+grep -F "(pass) one press on Stop interrupts nothing; a second press stops every running session" "$log"
 python window/test_titlebar.py BarTest.test_stop_asks_before_sending
 ```
 

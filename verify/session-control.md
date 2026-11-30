@@ -7,8 +7,10 @@ Type `/session-control` at the prompt of any desktop session with the plugin ins
 ## Drive it
 
 ```verify
-claude plugin test . | grep -F "(pass) /session-control says when another session kept control"
-claude plugin test . | grep -F "(pass) /session-control says when there is no home folder"
+log=$(mktemp)
+claude plugin test . >"$log" 2>&1 || { cat "$log"; exit 1; }
+grep -F "(pass) /session-control says when another session kept control" "$log"
+grep -F "(pass) /session-control says when there is no home folder" "$log"
 ```
 
 It works when both exit 0. By hand: type `/session-control` in a second session. It replies "This

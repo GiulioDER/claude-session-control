@@ -8,7 +8,9 @@ An agent in any desktop session with the plugin installed calls the tool
 ## Drive it
 
 ```verify
-claude plugin test . | grep -F "(pass) the status tool polls at once and reports the working sessions"
+log=$(mktemp)
+claude plugin test . >"$log" 2>&1 || { cat "$log"; exit 1; }
+grep -F "(pass) the status tool polls at once and reports the working sessions" "$log"
 ```
 
 It works when this exits 0. By hand: call the tool from an agent. It returns one JSON object with
