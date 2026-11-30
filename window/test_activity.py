@@ -32,14 +32,42 @@ def stamp(at: float) -> str:
     return datetime.fromtimestamp(at, tz=timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def prompt(at: float) -> dict:
+    return {"type": "user", "timestamp": stamp(at), "message": {"role": "user", "content": "Go on."}}
+
+
+def result(at: float) -> dict:
+    content = [{"type": "tool_result", "tool_use_id": "u1", "content": "ok"}]
+    return {"type": "user", "timestamp": stamp(at), "message": {"role": "user", "content": content}}
+
+
+def answer(at: float, text: str, stop_reason: str = "end_turn") -> dict:
+    message = {"role": "assistant", "stop_reason": stop_reason, "content": [{"type": "text", "text": text}]}
+    return {"type": "assistant", "timestamp": stamp(at), "message": message}
+
+
+def tool_use(at: float, name: str, given: dict) -> dict:
+    content = [{"type": "tool_use", "id": "u1", "name": name, "input": given}]
+    return {"type": "assistant", "timestamp": stamp(at), "message": {"role": "assistant", "stop_reason": "tool_use", "content": content}}
+
+
+def ask(at: float) -> dict:
+    return tool_use(at, "AskUserQuestion", {"questions": []})
+
+
+def wrap_up(at: float, **given) -> dict:
+    return tool_use(at, activity.WRAP_UP, {"recap": "Done.", **given})
+
+
 class Layout:
     def __init__(self, root: Path) -> None:
         self.roots = activity.Roots(root / "sessions", root / "projects", root / "temp")
-        for path in (self.roots.sessions / "a" / "b", self.roots.projects / "proj", self.roots.temp / "hash"):
+        self.bridge = root / "bridge"
+        for path in (self.roots.sessions / "a" / "b", self.roots.projects / "proj", self.roots.temp / "hash", self.bridge):
             path.mkdir(parents=True)
 
-    def session(self, local_id: str, cli_id: str, is_archived: bool = False) -> None:
-        record = {"sessionId": local_id, "cliSessionId": cli_id, "isArchived": is_archived}
+    def session(self, local_id: str, cli_id: str, is_archived: bool = False, title: str = "") -> None:
+        record = {"sessionId": local_id, "cliSessionId": cli_id, "isArchived": is_archived, "title": title}
         (self.roots.sessions / "a" / "b" / f"{local_id}.json").write_text(json.dumps(record))
 
     def transcript(self, cli_id: str, entry_at: float, written_at: float) -> None:
@@ -55,6 +83,19 @@ class Layout:
         os.utime(log, (written_at, written_at))
         meta = {} if finished is None else {"finished": finished}
         (folder / f"agent-{name}.meta.json").write_text(json.dumps(meta))
+
+    def conversation(self, cli_id: str, entries: list[dict], written_at: float = NOW - 30) -> None:
+        """A transcript of main-thread entries, oldest first, between bookkeeping lines the scan skips."""
+        path = self.roots.projects / "proj" / f"{cli_id}.jsonl"
+        lines = [json.dumps({"type": "queue-operation"})]
+        for entry in entries:
+            lines += [json.dumps(entry), json.dumps({"type": "api-request", "timestamp": entry["timestamp"]})]
+        path.write_text("\n".join(lines) + "\n")
+        os.utime(path, (written_at, written_at))
+
+    def mark(self, cli_id: str, since: float | None, reason: str | None = None, kind: str = "call") -> None:
+        mark = {"since": None if since is None else int(since * 1000), "reason": reason, "kind": kind}
+        (self.bridge / f"waiting-{cli_id}.json").write_text(json.dumps(mark))
 
     def task(self, cli_id: str, written_at: float) -> None:
         folder = self.roots.temp / "hash" / cli_id / "tasks"
@@ -287,6 +328,132 @@ class ScanTest(unittest.TestCase):
         readme = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
         self.assertIn(f"in the last {int(activity.RECENT_SECONDS // 60)} minutes", readme)
         self.assertIn(f"({int(activity.SUBAGENT_STALE_SECONDS // 60)} for a subagent", readme)
+
+    def waiting(self, wait_hours: float = activity.WAIT_HOURS) -> list[dict]:
+        return activity.report(self.layout.roots, NOW, self.layout.bridge, wait_hours)["waiting"]
+
+    def test_an_open_question_waits_from_when_it_was_asked(self) -> None:
+        """Invariant: a conversation whose last entry asks the person (AskUserQuestion) waits since that entry.
+
+        Red proof 2026-11-30 by mutation of activity.classify: the PERSON_TOOLS loop removed
+        fails on `assertEqual` with [] (the open question read as a running tool call).
+        """
+        self.layout.session("local_a", "cli-a", title="Pick a colour")
+        self.layout.conversation("cli-a", [prompt(NOW - 300), ask(NOW - 240)])
+        self.assertEqual(self.waiting(), [{"sessionId": "local_a", "title": "Pick a colour",
+                                           "since": int((NOW - 240) * 1000), "reason": "question"}])
+
+    def test_a_finished_turn_does_not_wait(self) -> None:
+        """Invariant: a turn that ended with a statement and a wrap-up that asks nothing is not waiting.
+
+        Red proof 2026-11-30 by mutation of activity.classify: the wrap-up test reduced to
+        `given.get("ask") or True` fails on `assertEqual` with local_a listed as "wrap-up".
+        """
+        self.layout.session("local_a", "cli-a")
+        self.layout.conversation("cli-a", [prompt(NOW - 300), wrap_up(NOW - 200), result(NOW - 199), answer(NOW - 190, "The fix is in.")])
+        self.assertEqual(self.waiting(), [])
+
+    def test_a_wrap_up_question_waits_from_the_end_of_the_turn(self) -> None:
+        """Invariant: a turn whose wrap-up asked something or said it was blocked waits since its last entry.
+
+        Red proof 2026-11-30 by mutation of activity.classify: the wrap-up loop removed fails
+        on the first `assertEqual` with [] (the answer ends on a statement).
+        """
+        self.layout.session("local_a", "cli-a")
+        self.layout.session("local_b", "cli-b")
+        self.layout.conversation("cli-a", [prompt(NOW - 300), wrap_up(NOW - 200, ask="Push it?"), result(NOW - 199), answer(NOW - 190, "Done.")])
+        self.layout.conversation("cli-b", [prompt(NOW - 300), wrap_up(NOW - 100, blocked=True), result(NOW - 99), answer(NOW - 90, "I need the key.")])
+        self.assertEqual([(w["sessionId"], w["since"], w["reason"]) for w in self.waiting()],
+                         [("local_a", int((NOW - 190) * 1000), "wrap-up"), ("local_b", int((NOW - 90) * 1000), "wrap-up")])
+
+    def test_a_question_from_an_earlier_turn_no_longer_waits(self) -> None:
+        """Invariant: only the last turn's wrap-up counts; the person's next prompt answered the earlier one.
+
+        Red proof 2026-11-30 by mutation of activity.classify: `start = -1` (search the whole
+        tail) fails on `assertEqual` with local_a listed as "wrap-up".
+        """
+        self.layout.session("local_a", "cli-a")
+        self.layout.conversation("cli-a", [prompt(NOW - 900), wrap_up(NOW - 800, ask="Push it?"), result(NOW - 799),
+                                           answer(NOW - 790, "Done."), prompt(NOW - 300), answer(NOW - 200, "Pushed.")])
+        self.assertEqual(self.waiting(), [])
+
+    def test_a_reply_ending_in_a_question_waits(self) -> None:
+        """Invariant: an answer whose last line asks something waits; a question mark inside a statement does not.
+
+        Red proof 2026-11-30 by mutation of activity.ends_with_question: testing `"?" in`
+        the whole text fails on `assertEqual` with local_b listed as well.
+        """
+        self.layout.session("local_a", "cli-a")
+        self.layout.session("local_b", "cli-b")
+        self.layout.conversation("cli-a", [prompt(NOW - 300), answer(NOW - 200, "Two ways.\n\n**Shall I open the PR?**\n")])
+        self.layout.conversation("cli-b", [prompt(NOW - 300), answer(NOW - 200, 'I read "why?" in the log.\n\nIt was fine.')])
+        self.assertEqual([(w["sessionId"], w["reason"]) for w in self.waiting()], [("local_a", "reply")])
+
+    def test_a_working_session_does_not_wait(self) -> None:
+        """Invariant: a turn in progress (a tool running, a tool result just in) is working, not waiting.
+
+        Red proof 2026-11-30 by mutation of activity.classify: the `stop_reason != "end_turn"`
+        return removed fails on `assertEqual` with local_a listed (its text ends in "?").
+        """
+        self.layout.session("local_a", "cli-a")
+        self.layout.session("local_b", "cli-b")
+        running = answer(NOW - 20, "Is the build green?", stop_reason="tool_use")
+        running["message"]["content"].append({"type": "tool_use", "name": "Bash", "input": {}})
+        self.layout.conversation("cli-a", [prompt(NOW - 300), running])
+        self.layout.conversation("cli-b", [prompt(NOW - 300), ask(NOW - 60), result(NOW - 10)])
+        self.assertEqual(self.waiting(), [])
+
+    def test_the_session_s_own_word_wins_over_its_transcript(self) -> None:
+        """Invariant: where the mod wrote waiting-<id>.json, its state decides, transcript or not.
+
+        A permission dialog leaves no transcript entry; only the mod sees it.
+        Red proof 2026-11-30 by mutation of activity.find_waiting: `marked = []` (marks
+        ignored) fails on `assertEqual` with local_a listed from its transcript and local_b missing.
+        """
+        self.layout.session("local_a", "cli-a")
+        self.layout.session("local_b", "cli-b")
+        self.layout.conversation("cli-a", [prompt(NOW - 300), ask(NOW - 240)])
+        self.layout.mark("cli-a", None)
+        self.layout.conversation("cli-b", [prompt(NOW - 300), answer(NOW - 200, "Running it.", stop_reason="tool_use")])
+        self.layout.mark("cli-b", NOW - 45, "permission")
+        self.assertEqual([(w["sessionId"], w["since"], w["reason"]) for w in self.waiting()],
+                         [("local_b", int((NOW - 45) * 1000), "permission")])
+
+    def test_waits_older_than_the_window_are_left_out_and_the_rest_come_oldest_first(self) -> None:
+        """Invariant: only waits younger than wait_hours are listed, the oldest first.
+
+        Red proof 2026-11-30 by mutation of activity.find_waiting: `and w[0] >= since_at_least`
+        removed fails on the first `assertEqual` with local_old listed first; the final
+        `sorted(...)` removed fails on the second with the records' order
+        ['local_mid', 'local_new', 'local_old'].
+        """
+        for name, age in (("new", 60), ("old", 9 * 3600), ("mid", 3600)):
+            self.layout.session(f"local_{name}", f"cli-{name}")
+            self.layout.conversation(f"cli-{name}", [prompt(NOW - age - 10), ask(NOW - age)])
+        self.assertEqual([w["sessionId"] for w in self.waiting()], ["local_mid", "local_new"])
+        self.assertEqual([w["sessionId"] for w in self.waiting(wait_hours=10)], ["local_old", "local_mid", "local_new"])
+
+    def test_a_wrap_up_far_above_the_tail_is_still_found(self) -> None:
+        """Invariant: the turn's wrap-up counts however far above the last entry it sits, up to WAIT_TAIL_MAX_BYTES.
+
+        Red proof 2026-11-30 by mutation of activity.transcript_wait: returning classify() on
+        the first window fails on `assertEqual` with [] (the 200 KB tool result between the
+        wrap-up and the answer kept the wrap-up out of the 64 KiB tail).
+        """
+        self.layout.session("local_a", "cli-a")
+        big = result(NOW - 199)
+        big["message"]["content"][0]["content"] = "x" * 200_000
+        self.layout.conversation("cli-a", [prompt(NOW - 300), wrap_up(NOW - 200, ask="Push it?"), big, answer(NOW - 190, "Done.")])
+        self.assertEqual([w["reason"] for w in self.waiting()], ["wrap-up"])
+
+    def test_readme_states_the_waiting_window(self) -> None:
+        """Invariant: the README's waiting window is WAIT_HOURS.
+
+        Red proof 2026-11-30 by mutation: WAIT_HOURS = 12 fails on `assertIn` ("12 hours"
+        not in the README).
+        """
+        readme = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
+        self.assertIn(f"in the last {activity.WAIT_HOURS} hours", readme)
 
     def test_missing_layout_finds_nothing(self) -> None:
         roots = activity.Roots(Path(self.tmp.name) / "no", Path(self.tmp.name) / "no", Path(self.tmp.name) / "no")

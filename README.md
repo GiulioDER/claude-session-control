@@ -15,6 +15,7 @@ Use **SessionControl**. Life calls, you press pause. Life settles, you press pla
 - **❚❚ Pause** tells every working session to finish its current step, write a handoff note to `~/.claude/handoff/`, and wait.
 - **■ Stop** interrupts every working session and tells it to stop its subagents and background tasks. It asks for confirmation first.
 - **● Count** shows working sessions and their subagents separately, for example "2 working · 1 subagent". Click it for the log.
+- **Waiting on you** puts the sessions that need you first, with how long the oldest has waited, for example "1 waiting · 4m · 2 working", and the dot turns blue. A session waits when it has a question or a plan open for you, shows a permission prompt, or ended its turn asking something; a session that simply finished does not. Click the count for the list: each waiting session by title, how long it has waited and why, oldest first. The bar plays the system's notification sound once when a session starts waiting, even while the Claude window is minimized; it stays silent while the wait goes on and for sessions that finish or keep working.
 
 **Available for Windows and macOS.** Windows is tested live; macOS is experimental and not yet tested on a Mac.
 
@@ -46,11 +47,14 @@ That is all. The first desktop session you open takes control and the bar appear
 - **The pane** is the mod's own view inside the app (the `ui.render` handler in `hooks/register.tsx`): the same count, Pause, Resume and Stop buttons, the last error and the log, and a line saying when another session controls the bar.
 - **The status tool** (`mcp__session-control__status`) lets an agent in any session diagnose the bar: it polls the sessions at once and returns the bar state, the last error and the bridge folder.
 - **The scanner** (`window/activity.py`) counts a session as working when its transcript, a running subagent or a background task wrote in the last 2 minutes (10 for a subagent that has not finished).
+- **Waiting** is decided inside each session, because the app's session tools report only whether a turn is running. The mod in every session writes `waiting-<id>.json` to the bridge folder: waiting from the moment a question (AskUserQuestion) or plan (ExitPlanMode) opens until it returns; from the moment a permission prompt is shown until a tool of that agent reports back or the agent makes its next request; and from the end of a turn whose wrap-up asked a question or said it was blocked, or whose answer ends with a question, until the next turn starts. For a session whose mod has not written that file yet (one that started before this version), the scanner reads the end of its transcript for the same signs. A session counts as waiting only if it started waiting in the last 8 hours, and a waiting session is not also counted as working.
 
 ## Options
 
 - To limit the bar to one sidebar group, write `{"group": "Group name"}` to `~/.claude/session-control/config.json`. Remove the `"group"` key to control every session again. With a group set, the controller's own session is left out, since the app's list never shows a session to itself.
 - If the bar sits in the wrong place, set `barRight` (pixels from the window's right edge) and `barTop` in the same file.
+- To see sessions that have waited longer than 8 hours, set `waitingHours` in the same file, for example `{"waitingHours": 48}`.
+- To turn the sound off, set `"sound": false` in the same file.
 - If the desktop app does not find the right Python, set `python` in the same file to its full path, for example `{"python": "/opt/homebrew/bin/python3"}`.
 
 ## Requirements
@@ -64,6 +68,10 @@ That is all. The first desktop session you open takes control and the bar appear
 - The bar appears with the first session you open after the app starts, not with the app itself: a plugin runs only inside a session.
 - A session counts as working until 2 minutes after its last activity (10 while a subagent has not reported that it finished), so the count drops to 0 with that delay.
 - The bar hides while the Claude window is too narrow to hold it clear of the window's own buttons; a smaller `barRight` makes room.
+- No event marks the moment you click Allow on a permission prompt, so a session reads as waiting until the tool you allowed reports back: a long command you approved shows as waiting while it runs.
+- A wait that is already open when the bar starts makes no sound: the bar cannot tell how long ago it began to be news. On macOS the sound is `afplay` playing Glass, untested on a Mac.
+- An answer counts as asking only when its last line ends with a question mark; "Tell me what to change" does not.
+- A session that started before this version is judged from its transcript until it starts again, and a transcript does not show a permission prompt, so those sessions show a prompt as working.
 - The scanner reads the app's internal files. An app update that changes their layout makes it count only sessions in a turn, except that a subagent whose finished marker moves keeps counting for up to 10 minutes.
 
 ## Tests

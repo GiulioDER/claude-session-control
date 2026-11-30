@@ -13,7 +13,7 @@ change to it must also touch, and how to prove it works.
 | `hooks/register.test.tsx` | The mod's tests, run by `claude plugin test .` against a faked engine |
 | `types/index.d.ts` | The `Action` union and the shape of `status.json` (`Bridge`) shared by the mod and the bar |
 | `window/titlebar.pyw` | The bar: a Tk window docked in the Claude title bar, started by the mod |
-| `window/activity.py` | The scanner the bar runs: which sessions are working |
+| `window/activity.py` | The scanner the bar runs: which sessions are working, and which are waiting on the user |
 | `window/desktop.py` | The Windows and macOS sides of the bar |
 | `window/test_*.py` | The bar's tests (standard library `unittest`) |
 | `.claude-plugin/plugin.json` | The plugin manifest and its version |

@@ -279,6 +279,158 @@ class BarTest(unittest.TestCase):
         self.bar.confirm_stop()
         self.assertEqual(self.command(), "stop")
 
+    def wait_for(self, *ages: float) -> None:
+        now = time.time()
+        waiting = [{"sessionId": f"local_{i}", "title": f"Session {i}", "since": (now - age) * 1000, "reason": "question"}
+                   for i, age in enumerate(ages)]
+        self.bar.status = dict(self.bar.status, waiting=waiting)
+
+    def test_waiting_sessions_lead_the_headline_with_the_oldest_timer(self) -> None:
+        """Invariant: with sessions waiting, the headline counts them and shows how long the oldest
+        has waited, a timer that grows between controller polls.
+
+        Red proof 2026-11-30 by mutation of titlebar.headline: timing `waiting[-1]` (the newest)
+        fails on the first `assertEqual` with "2 waiting · 1m · 2 working".
+        """
+        self.wait_for(65, 245)
+        color, text = self.bar.headline()
+        self.assertEqual(text, "2 waiting · 4m · 2 working")
+        self.assertEqual(color, titlebar.ASKING)
+        real = titlebar.time.time
+        later = real() + 120
+        titlebar.time.time = lambda: later
+        self.bar.status = dict(self.bar.status, updatedAt=later * 1000)
+        try:
+            self.assertEqual(self.bar.headline()[1], "2 waiting · 6m · 2 working")
+        finally:
+            titlebar.time.time = real
+
+    def test_waited_reads_short(self) -> None:
+        """Invariant: a wait reads in the largest units that fit the bar.
+
+        Red proof 2026-11-30 by mutation of titlebar.waited: `s // 60` written `s // 3600`
+        in the minutes branch fails on the second `assertEqual` with "0m".
+        """
+        self.assertEqual(titlebar.waited(40), "40s")
+        self.assertEqual(titlebar.waited(4 * 60 + 59), "4m")
+        self.assertEqual(titlebar.waited(3600 + 5 * 60), "1h 05m")
+        self.assertEqual(titlebar.waited(2 * 86400 + 3 * 3600), "2d 3h")
+
+    def popup_text(self, window) -> list[str]:
+        texts, pending = [], [window]
+        while pending:
+            widget = pending.pop(0)
+            pending.extend(widget.winfo_children())
+            if isinstance(widget, titlebar.tk.Label):
+                texts.append(widget.cget("text"))
+        return texts
+
+    def test_a_click_on_the_count_lists_the_waiting_sessions(self) -> None:
+        """Invariant: the count's popup lists each waiting session by title with its wait, oldest first.
+
+        Red proof 2026-11-30 by mutation of titlebar.toggle_log: the waiting block removed
+        fails on `assertEqual` with [] (no waiting line in the popup).
+        """
+        self.wait_for(30, 300)
+        self.bar.canvas.event_generate("<ButtonPress-1>", x=titlebar.TEXT_LEFT + 4, y=titlebar.BAR_HEIGHT // 2)
+        self.bar.root.update()
+        self.assertIsNotNone(self.bar.log_window)
+        lines = [t for t in self.popup_text(self.bar.log_window) if "Session" in t or "Waiting" in t]
+        self.assertEqual([" ".join(line.split()) for line in lines],
+                         ["Waiting on you", "5m Session 1 (question)", "30s Session 0 (question)"])
+        self.bar.toggle_log()
+
+    def chimes(self) -> list[int]:
+        played: list[int] = []
+        self.bar.desktop.chime = lambda: played.append(1)
+        return played
+
+    def poll(self, *waits: tuple[str, float], working: int = 2) -> None:
+        """One status read as the controller writes it: these (sessionId, since) waits, this many working."""
+        waiting = [{"sessionId": sid, "title": sid, "since": since, "reason": "question"} for sid, since in waits]
+        self.bar.status = dict(self.bar.status, updatedAt=time.time() * 1000, working=working, waiting=waiting)
+        self.bar.announce()
+
+    def test_a_new_wait_sounds_once(self) -> None:
+        """Invariant: a wait sounds once, when it first appears; later polls of the same wait are silent,
+        and the same session waiting again (a new start time) sounds again.
+
+        Red proof 2026-11-30 by mutation of titlebar.announce: `fresh = current` (every listed wait
+        counts as new) fails on the second `assertEqual` with [1, 1, 1] after two repeat polls.
+        """
+        played = self.chimes()
+        self.poll()
+        self.poll(("local_a", 1000.0))
+        self.assertEqual(played, [1])
+        self.poll(("local_a", 1000.0))
+        self.poll(("local_a", 1000.0))
+        self.assertEqual(played, [1])
+        self.poll(("local_a", 1000.0), ("local_b", 2000.0))
+        self.poll()
+        self.poll(("local_a", 9000.0))
+        self.assertEqual(played, [1, 1, 1])
+
+    def test_finished_or_working_sessions_make_no_sound(self) -> None:
+        """Invariant: only a new wait sounds: a change in the working count, or a wait that ends
+        because its session finished or went back to work, is silent.
+
+        Red proof 2026-11-30 by mutation of titlebar.announce: `fresh = current ^ self.announced`
+        (any change in the list sounds) fails on `assertEqual` with [1, 1], local_a's ended wait
+        sounding on each later poll.
+        """
+        self.poll(("local_a", 1000.0))
+        played = self.chimes()
+        self.poll(("local_a", 1000.0), working=0)
+        self.poll(working=5)
+        self.poll(working=0)
+        self.assertEqual(played, [])
+
+    def test_waits_open_when_the_bar_starts_are_silent(self) -> None:
+        """Invariant: the bar's first status read only learns the waits already open; it plays nothing.
+
+        Red proof 2026-11-30 by mutation of titlebar.announce: `fresh = current - (self.announced or
+        set())` (the first read counts as new) fails on `assertEqual` with [1].
+        """
+        played = self.chimes()
+        self.poll(("local_a", 1000.0), ("local_b", 2000.0))
+        self.assertEqual(played, [])
+
+    def test_sound_can_be_turned_off(self) -> None:
+        """Invariant: `"sound": false` in config.json silences the bar; the waits still show.
+
+        Red proof 2026-11-30 by mutation of titlebar.announce: the `config_flag(...)` test removed
+        fails on `assertEqual` with [1].
+        """
+        (self.folder / "config.json").write_text(json.dumps({"sound": False}))
+        played = self.chimes()
+        self.poll()
+        self.poll(("local_a", 1000.0))
+        self.assertEqual(played, [])
+        self.assertTrue(self.bar.headline()[1].startswith("1 waiting"))
+
+    def test_a_wait_that_starts_while_claude_is_minimized_still_sounds(self) -> None:
+        """Invariant: the bar reads status.json and sounds while it is hidden, which is when a sound matters.
+
+        Red proof 2026-11-30 by mutation of titlebar.track: the status read and announce() removed
+        from the top of track() (so status.json is never read while the bar is hidden) fails on
+        `assertEqual` with [].
+        """
+        desk = self.bar.desktop
+        saved = (desk.find_claude, desk.is_alive, desk.is_hidden)
+        desk.find_claude, desk.is_alive, desk.is_hidden = (lambda: 1), (lambda _h: True), (lambda _h: True)
+        played = self.chimes()
+        status = dict(self.bar.status, updatedAt=time.time() * 1000, waiting=[])
+        try:
+            (self.folder / "status.json").write_text(json.dumps(status))
+            self.bar.track()
+            wait = {"sessionId": "local_a", "title": "A", "since": 1000.0, "reason": "permission"}
+            (self.folder / "status.json").write_text(json.dumps(dict(status, waiting=[wait])))
+            self.bar.track()
+            self.assertEqual(self.bar.root.state(), "withdrawn")
+            self.assertEqual(played, [1])
+        finally:
+            desk.find_claude, desk.is_alive, desk.is_hidden = saved
+
     def test_heartbeat_is_written_each_tick(self) -> None:
         """Invariant: the bar tells the mod it is alive, so the mod does not launch a second one."""
         self.bar.follow()
