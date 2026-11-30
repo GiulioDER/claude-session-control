@@ -20,7 +20,12 @@ permissions:
 
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    # Windows is the platform the plugin is tested on: the bar refuses Linux
+    # (desktop.choose_desktop), and the mod's test fixtures use a Windows home folder.
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -31,10 +36,8 @@ jobs:
           node-version: "22"
       - name: Claude Code, for claude plugin test
         run: npm install -g @anthropic-ai/claude-code@2.1.323
-      - name: A display for the bar's Tk tests
-        run: sudo apt-get update && sudo apt-get install -y xvfb
       - name: Walk every verify file
-        run: xvfb-run -a python scripts/verify_walk.py --report verify-report.md
+        run: python scripts/verify_walk.py --report verify-report.md
       - name: Keep the report of failing blocks
         if: always()
         uses: actions/upload-artifact@v4

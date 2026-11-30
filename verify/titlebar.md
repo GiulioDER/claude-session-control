@@ -12,7 +12,7 @@ python window/test_titlebar.py
 ```
 
 It works when the tests print `OK`. They open a small Tk window, so they need a desktop session
-(CI uses `xvfb-run`). The test of a file write during a read is skipped outside Windows.
+(CI walks on `windows-latest`). The bar refuses Linux by design, so these tests cannot run there.
 
 ## Evidence
 

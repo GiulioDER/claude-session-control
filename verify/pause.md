@@ -18,7 +18,7 @@ python window/test_titlebar.py BarTest.test_pause_sends_on_one_click
 ```
 
 It works when both commands exit 0: the first prints `(pass)` for the Pause test, the second `OK`.
-The bar's test opens a small Tk window, so it needs a desktop session (CI uses `xvfb-run`).
+The bar's test opens a small Tk window, so it needs a desktop session on Windows or macOS; CI walks on `windows-latest`.
 
 By hand, in the desktop app, with at least one other session working: press ❚❚. Within a few
 seconds the working session receives a message asking it to write a handoff note to
