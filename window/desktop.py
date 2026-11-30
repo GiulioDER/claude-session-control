@@ -32,6 +32,8 @@ PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 DWMWA_EXTENDED_FRAME_BOUNDS = 9
 GA_ROOT = 2
 GWLP_HWNDPARENT = -8
+GW_HWNDNEXT = 2
+Z_ORDER_WALK_LIMIT = 2000
 DELETE = 0x00010000
 FILE_SHARE_ALL = 0x7
 OPEN_EXISTING = 3
@@ -59,6 +61,7 @@ class Desktop(Protocol):
     def attach(self, widget, handle) -> None: ...
     def background(self, left: int, y: int) -> str | None: ...
     def chime(self) -> None: ...
+    def covered_app(self, widget, handle) -> str | None: ...
 
 
 @functools.cache
@@ -124,6 +127,9 @@ class WindowsDesktop:
         self.user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
         self.user32.GetWindowLongPtrW.argtypes = [wt.HWND, ctypes.c_int]
         self.user32.GetAncestor.restype = wt.HWND
+        self.user32.GetWindow.restype = wt.HWND
+        self.user32.GetWindow.argtypes = [wt.HWND, ctypes.c_uint]
+        self.user32.GetForegroundWindow.restype = wt.HWND
         self.user32.GetAncestor.argtypes = [wt.HWND, ctypes.c_uint]
         self.user32.GetDC.restype = wt.HDC
         self.user32.ReleaseDC.argtypes = [wt.HWND, wt.HDC]
@@ -201,6 +207,33 @@ class WindowsDesktop:
         hwnd = self.user32.GetAncestor(widget.winfo_id(), GA_ROOT) or 0
         if self.user32.GetWindowLongPtrW(hwnd, GWLP_HWNDPARENT) != handle:
             self.user32.SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, handle)
+
+    def covered_app(self, widget, handle: int) -> str | None:
+        """The program of the window in front, when the bar is drawn above it and it is not Claude.
+
+        The bar is owned by the Claude window, so another app in front should cover it; a name
+        here is the flicker seen on 2026-11-30, written to bar.log so its cause can be found.
+        """
+        user32 = self.user32
+        bar = user32.GetAncestor(widget.winfo_id(), GA_ROOT) or 0
+        front = user32.GetForegroundWindow()
+        if not bar or not front or front in (bar, handle):
+            return None
+        pids = []
+        for hwnd in (front, bar, handle):
+            pid = self.wt.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, self.ctypes.byref(pid))
+            pids.append(pid.value)
+        if pids[0] in (pids[1], pids[2]):
+            return None
+        below = user32.GetWindow(bar, GW_HWNDNEXT)
+        for _ in range(Z_ORDER_WALK_LIMIT):
+            if not below:
+                return None
+            if below == front:
+                return Path(self.process_exe(front)).name or "an unknown app"
+            below = user32.GetWindow(below, GW_HWNDNEXT)
+        return None
 
     def background(self, left: int, y: int) -> str | None:
         """The title bar's colour just left of the bar; two points must agree.
@@ -325,6 +358,10 @@ class MacDesktop:
     def attach(self, widget, handle: str) -> None:
         """macOS has no owner windows across apps: float while Claude is in front."""
         widget.attributes("-topmost", True)
+
+    def covered_app(self, widget, handle: str) -> str | None:
+        """Never on macOS: the bar is withdrawn whenever an app other than Claude is in front."""
+        return None
 
     def background(self, left: int, y: int) -> str | None:
         if self.now() - self.appearance_at >= 5.0:

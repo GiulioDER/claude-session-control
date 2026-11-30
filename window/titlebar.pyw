@@ -291,6 +291,8 @@ class Bar:
         self.pressed: Key | None = None
         self.log_window: tk.Toplevel | None = None
         self.missing_since: float | None = None
+        self.visibility: tuple[bool, str] | None = None
+        self.drawn_above: str | None = None
         self.is_closed = False
         self.dots: dict[str, tk.PhotoImage] = {}
         # Each wait the bar has seen, by session and start; None until the first status read.
@@ -565,8 +567,15 @@ class Bar:
         elif self.missing_since is not None or self.owner is None:
             lifecycle(self.folder, f"claude window found {owner}")
             self.missing_since = None
-        slot = None if owner is None or self.desktop.is_hidden(owner) else self.slot(owner)
+        if owner is None:
+            hidden_because = "no claude window"
+        elif self.desktop.is_hidden(owner):
+            hidden_because = "claude minimized or not in front"
+        else:
+            hidden_because = None
+        slot = None if hidden_because else self.slot(owner)
         if slot is None:
+            self.note_visibility(False, hidden_because or "claude window too narrow for the bar")
             self.owner = owner
             self.root.withdraw()
         else:
@@ -576,8 +585,25 @@ class Bar:
                 self.root.update_idletasks()
             self.desktop.attach(self.root, owner)
             self.place(slot)
+            self.note_visibility(True, f"on claude window {owner}")
+            self.note_covered(self.desktop.covered_app(self.root, owner))
             self.sample_background()
             self.redraw()
+
+    def note_visibility(self, shown: bool, reason: str) -> None:
+        """One bar.log line each time the bar shows or hides, with why; repeats of a state stay quiet."""
+        if (shown, reason) != self.visibility:
+            self.visibility = (shown, reason)
+            lifecycle(self.folder, f"{'show' if shown else 'hide'}: {reason}")
+
+    def note_covered(self, app: str | None) -> None:
+        """One bar.log line when the bar starts being drawn above another app in front, one when it stops."""
+        if app != self.drawn_above:
+            if app is not None:
+                lifecycle(self.folder, f"wrong: bar drawn above {app}, which is in front")
+            else:
+                lifecycle(self.folder, f"bar back behind the app in front ({self.drawn_above})")
+            self.drawn_above = app
 
     def run(self) -> None:
         self.root.after(0, self.follow)

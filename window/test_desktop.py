@@ -19,6 +19,8 @@ from __future__ import annotations
 import re
 import sys
 import tempfile
+import time
+import tkinter as tk
 import unittest
 from pathlib import Path
 
@@ -250,6 +252,61 @@ class DesktopContractTest(unittest.TestCase):
                    if name not in vars(cls)]
         self.assertEqual(missing, [])
 
+
+COVER_WINDOW = """
+import tkinter as tk
+r = tk.Tk(); r.title("covered-app-test"); r.geometry("400x200+60+60")
+r.after(300, r.focus_force); r.after(8000, r.destroy); r.mainloop()
+"""
+
+
+@unittest.skipUnless(sys.platform == "win32", "the real check is Windows only")
+class WindowsCoveredAppTest(unittest.TestCase):
+    """The real Windows check, with another process's window in front of the bar.
+
+    Red proof, recorded 2026-11-30: covered_app() returning None unconditionally fails
+    test_bar_above_the_front_window_names_it.
+    """
+
+    def setUp(self) -> None:
+        import subprocess
+
+        self.desktop = desktop_module.WindowsDesktop()
+        self.root = tk.Tk()
+        self.root.geometry("300x40+100+100")
+        self.root.update()
+        self.cover = subprocess.Popen([sys.executable, "-I", "-c", COVER_WINDOW])
+        user32 = self.desktop.user32
+        for _ in range(50):
+            time.sleep(0.1)
+            front = user32.GetForegroundWindow()
+            buf = self.desktop.ctypes.create_unicode_buffer(64)
+            user32.GetWindowTextW(front, buf, 64)
+            if buf.value == "covered-app-test":
+                break
+        self.assertEqual(buf.value, "covered-app-test", "the cover window did not come to the front")
+
+    def tearDown(self) -> None:
+        self.cover.kill()
+        self.cover.wait()
+        self.root.destroy()
+
+    def test_bar_behind_the_front_window_names_nothing(self) -> None:
+        self.root.lower()
+        self.root.update()
+        self.assertIsNone(self.desktop.covered_app(self.root, 0))
+
+    def test_bar_above_the_front_window_names_it(self) -> None:
+        self.root.attributes("-topmost", True)
+        self.root.update()
+        self.assertEqual(self.desktop.covered_app(self.root, 0), Path(sys.executable).name)
+
+
+
+class MacCoveredAppTest(unittest.TestCase):
+    def test_mac_never_reports_a_covered_app(self) -> None:
+        """macOS withdraws the bar whenever another app is in front, so nothing can be covered."""
+        self.assertIsNone(desktop_module.MacDesktop(lambda argv: "", lambda: 0.0).covered_app(None, "claude"))
 
 if __name__ == "__main__":
     unittest.main()
