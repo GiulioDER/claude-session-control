@@ -535,5 +535,106 @@ class VersionTest(unittest.TestCase):
         self.assertIn("needs Python 3.11 or newer, not 3.8", run.stderr)
 
 
+
+class FakeDesktop:
+    """A desktop whose Claude window, minimized state and covering app a test sets by hand."""
+
+    font_family = "Segoe UI"
+    right_gap = 352
+    top_offset = 8
+
+    def __init__(self) -> None:
+        self.window = 1
+        self.minimized = False
+        self.covered: str | None = None
+
+    def prepare(self) -> None:
+        return None
+
+    def lock(self, folder: Path) -> bool:
+        return True
+
+    def find_claude(self):
+        return self.window
+
+    def is_alive(self, handle) -> bool:
+        return handle == self.window
+
+    def is_hidden(self, handle) -> bool:
+        return self.minimized
+
+    def bounds(self, handle) -> Rect:
+        return Rect(0, 0, 1920, 1040)
+
+    def attach(self, widget, handle) -> None:
+        return None
+
+    def background(self, left: int, y: int) -> str | None:
+        return None
+
+    def chime(self) -> None:
+        return None
+
+    def covered_app(self, widget, handle) -> str | None:
+        return self.covered
+
+
+class VisibilityLogTest(unittest.TestCase):
+    """bar.log says when the bar shows, hides and is drawn above another app, once per change.
+
+    Red proof, recorded 2026-11-30 on a scratch copy of titlebar.pyw:
+    - track() without the note_visibility() calls: test_show_and_hide_are_logged_once_each fails
+      with no show or hide line.
+    - note_visibility() writing on every tick (no repeat check): the same test fails with 7 lines.
+    - track() without the note_covered() call: test_drawn_above_another_app_is_logged fails, no line.
+    """
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.folder = Path(self.tmp.name)
+        status = {"updatedAt": time.time() * 1000, "working": 1, "subagents": 0, "isScanned": True,
+                  "pending": 0, "busy": None, "error": None, "log": [], "lastCommand": ""}
+        (self.folder / "status.json").write_text(json.dumps(status))
+        self.desktop = FakeDesktop()
+        self.bar = titlebar.Bar(self.folder, desktop=self.desktop)
+
+    def tearDown(self) -> None:
+        self.bar.root.destroy()
+        self.tmp.cleanup()
+
+    def events(self, *kinds: str) -> list[str]:
+        path = self.folder / "bar.log"
+        lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+        found = [line.split(" ", 4)[4] for line in lines]
+        return [e for e in found if e.startswith(kinds)]
+
+    def ticks(self, n: int) -> None:
+        for _ in range(n):
+            self.bar.track()
+
+    def test_show_and_hide_are_logged_once_each(self) -> None:
+        self.ticks(3)
+        self.desktop.minimized = True
+        self.ticks(3)
+        self.desktop.minimized = False
+        self.ticks(2)
+        self.assertEqual(self.events("show", "hide"), [
+            "show: on claude window 1",
+            "hide: claude minimized or not in front",
+            "show: on claude window 1",
+        ])
+
+    def test_drawn_above_another_app_is_logged(self) -> None:
+        self.ticks(2)
+        self.desktop.covered = "brave.exe"
+        self.ticks(3)
+        self.desktop.covered = None
+        self.ticks(2)
+        self.assertEqual(self.events("wrong", "bar back"), [
+            "wrong: bar drawn above brave.exe, which is in front",
+            "bar back behind the app in front (brave.exe)",
+        ])
+
+
 if __name__ == "__main__":
     unittest.main()
