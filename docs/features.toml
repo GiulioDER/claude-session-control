@@ -7,12 +7,13 @@
 
 [features.pause]
 kind     = "action"
-summary  = "Tell every working session to finish its step, write a handoff note and wait"
+summary  = "Interrupt every working session, have it write a handoff note at once and wait"
 code     = ["hooks/register.tsx#function pauseText", "hooks/register.tsx#async function doPause"]
 tests    = ["hooks/register.test.tsx#Pause messages each running session once",
             "hooks/register.test.tsx#two presses at once pause each session once",
+            "hooks/register.test.tsx#Pause interrupts running turns first",
             "window/test_titlebar.py#def test_pause_sends_on_one_click"]
-docs     = ["README.md#Pause** tells every working session"]
+docs     = ["README.md#Pause** interrupts every working session"]
 change   = ["types/index.d.ts#export type Action",
             "hooks/register.tsx#async function act(",
             "hooks/register.tsx#<Button",

@@ -113,9 +113,10 @@ const waits: { calls: Map<string, Mark>; turnEnd?: Mark; asked: boolean; written
 
 function pauseText(id: string): string {
   return [
-    '[Session control] PAUSE requested by the user.',
-    'Do not start any new step, subagent or background task.',
-    'Subagents and background tasks already running may finish; record what they were doing.',
+    '[Session control] PAUSE requested by the user; a turn you were running was interrupted for it.',
+    'Do not redo an interrupted step and do not start any new step, subagent or background task.',
+    'Subagents and background tasks still running may finish, but do not wait for them;',
+    'record what they and the interrupted step were doing, so RESUME can redo them.',
     `Write a handoff note to ~/.claude/handoff/${id}.md with: the goal, what is done, what is in progress,`,
     'the exact next steps, open questions, the branch or worktree, and any uncommitted files.',
     'Do not commit or push for this. Then end your turn and wait for RESUME.',
@@ -342,7 +343,7 @@ async function poll($: Api): Promise<void> {
  * action ends; a failure then reaches the log rather than the action's summary.
  */
 async function tellOwnSession($: Api, id: string, kind: Action): Promise<void> {
-  if (kind === 'stop' && ownTurn.id !== undefined) {
+  if (kind !== 'resume' && ownTurn.id !== undefined) {
     const turnId = ownTurn.id
     ownTurn.id = undefined
     await $.turn.abort({ turnId })
@@ -356,10 +357,18 @@ async function eachSession($: Api, targets: string[], kind: Action, self: string
   for (const id of targets) {
     try {
       if (id === self) await tellOwnSession($, id, kind)
+      else if (kind === 'resume') await sendOrThrow($, id, resumeText(id))
       else if (kind === 'stop') {
         if (turns.has(id)) await stopOrThrow($, id)
         await sendOrThrow($, id, stopText())
-      } else await sendOrThrow($, id, kind === 'pause' ? pauseText(id) : resumeText(id))
+      } else {
+        if (turns.has(id)) {
+          await stopOrThrow($, id).catch(err =>
+            addLog($, `pause could not interrupt ${shortId(id)}, so it writes its note after its step: ${message(err)}`),
+          )
+        }
+        await sendOrThrow($, id, pauseText(id))
+      }
       outcome.done.push(id)
     } catch (err) {
       outcome.failed.push(`${shortId(id)}: ${message(err)}`)
@@ -371,7 +380,7 @@ async function eachSession($: Api, targets: string[], kind: Action, self: string
 
 async function doPause($: Api): Promise<string> {
   const working = await findWorking($)
-  const outcome = await eachSession($, working.ids, 'pause', working.self)
+  const outcome = await eachSession($, working.ids, 'pause', working.self, working.turns)
   await $.store.set(KEY_PAUSED, [...new Set([...ids(await $.store.get(KEY_PAUSED)), ...outcome.done])])
 
   return summary('paused', outcome)
