@@ -40,12 +40,28 @@ const NOW = 1_700_000_000_000
 // tool names the calling session (seen in the bar log on 2026-11-29).
 const SELF_ID = 'local_me'
 const REFUSE_SELF = 'refusing to send a message to the current session'
-const BRIDGE = 'C:/h/.claude/session-control'
 
-// The engine hands fs hooks Windows paths with backslashes; the fixture keys them one way.
-const norm = (path: unknown) => String(path).replaceAll('\\', '/')
+/**
+ * The fixture's home folder, rooted on every host the tests run on.
+ * The engine resolves every fs path against the host before a hook sees it, and the sandbox tells
+ * a test nothing about the host. Seen 2026-11-30 with claude 2.1.323 on Windows: a home of `C:/h`,
+ * `/h` or `relative/h` reaches fs.exists as `C:\h\...`. On Linux and macOS `C:/h` is not
+ * absolute, so it resolves under the working folder; a Linux run on 2026-11-30 failed 20 bridge
+ * tests that way.
+ */
+const HOME = '/h'
+const BRIDGE = `${HOME}/.claude/session-control`
 
-const system: { os: string | undefined; home: string | undefined } = { os: 'Windows_NT', home: 'C:/h' }
+/**
+ * Invariant: a path the engine resolved keys the same file as the fixture's `${BRIDGE}/...` on
+ * Windows, Linux and macOS: forward slashes, and no drive, which Windows adds to a rooted path.
+ * Red proof 2026-11-30 on Windows: `norm` without its drive strip fails 21 tests (16 in their
+ * assertions, 5 on the 5 s timeout), the same bridge tests; register.tsx with the bridge
+ * as `'.claude/session-control'` (home dropped) fails 20 (15 in their assertions, 5 timeouts).
+ */
+const norm = (path: unknown) => String(path).replaceAll('\\', '/').replace(/^[A-Za-z]:\//, '/')
+
+const system: { os: string | undefined; home: string | undefined } = { os: 'Windows_NT', home: HOME }
 
 type Hold = { onSend: (files: Map<string, string>) => Promise<void> }
 
@@ -862,7 +878,7 @@ test('/session-control says when there is no home folder', async ($, on) => {
     const reply = await $.command.run({ command: 'session-control' })
     expect(String((reply as { text?: string }).text)).toContain('USERPROFILE')
   } finally {
-    system.home = 'C:/h'
+    system.home = HOME
   }
 })
 

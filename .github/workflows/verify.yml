@@ -20,8 +20,8 @@ permissions:
 
 jobs:
   verify:
-    # Windows is the platform the plugin is tested on: the bar refuses Linux
-    # (desktop.choose_desktop), and the mod's test fixtures use a Windows home folder.
+    # Windows, because the bar refuses Linux (desktop.choose_desktop) and the walk runs the
+    # bar's tests too. The mod's tests also run on Linux and macOS, in mod-tests.yml.
     runs-on: windows-latest
     defaults:
       run:
