@@ -114,6 +114,9 @@ class MacFoldersTest(unittest.TestCase):
         shared /tmp candidate chosen when TMPDIR/claude does not exist, because default_roots
         fell back to /tmp/claude and /private/tmp/claude (SEC-001). Read-only check of the
         macOS branch; it does not show the layout on a real Mac.
+        Fixture fixed 2026-11-30: the fake is_own refused every path under /tmp, which on Linux
+        includes this test's own temporary TMPDIR, so the test failed there with `[]`. It now
+        refuses only the two shared folders.
         """
         seen: list[list[Path]] = []
         real = activity.first_existing
@@ -124,7 +127,7 @@ class MacFoldersTest(unittest.TestCase):
 
         is_own = activity.is_own
         activity.first_existing = recording
-        activity.is_own = lambda path: path.parts[1:2] != ("tmp",) and path.parts[1:2] != ("private",)
+        activity.is_own = lambda path: path not in (Path("/tmp/claude"), Path("/private/tmp/claude"))
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 activity.default_roots("darwin", {"TMPDIR": str(Path(tmp) / "T")}, Path(tmp) / "home")
