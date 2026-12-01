@@ -252,8 +252,11 @@ def check(root: Path = ROOT) -> tuple[list[str], dict]:
 
 
 def write_page(root: Path = ROOT) -> None:
-    features = tomllib.loads((root / MAP).read_text(encoding="utf-8")).get("features", {})
-    (root / PAGE).write_text(render(features), encoding="utf-8", newline="\n")
+    """Rewrite the page only when its text changed, so a current page keeps its line endings."""
+    text = render(tomllib.loads((root / MAP).read_text(encoding="utf-8")).get("features", {}))
+    page = root / PAGE
+    if not page.is_file() or page.read_text(encoding="utf-8") != text:
+        page.write_text(text, encoding="utf-8", newline="\n")
 
 
 def main(argv: list[str]) -> int:

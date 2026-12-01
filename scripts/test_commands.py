@@ -33,6 +33,8 @@ Added 2026-12-01, when scripts/check began to rewrite the page and run the tooli
 - 'if found:' before 'tooling tests and verify walk: not run' made 'if False:': fails
   test_the_tooling_tests_wait_for_the_map_and_doc_checks and test_the_walk_waits_for_the_map_and_doc_checks, run
   alone for the reason above.
+- scripts/map_check.py 'if not page.is_file() or page.read_text(encoding="utf-8") != text:' in write_page made
+  'if True:': fails test_a_current_page_is_left_as_it_is.
 """
 
 from __future__ import annotations
@@ -131,6 +133,13 @@ class CommandsTest(unittest.TestCase):
                   'summary  = "The ping window docked in the title bar')
         self.assertEqual(self.failures(), [])
         self.assertIn("The ping window docked", (self.root / map_check.PAGE).read_text(encoding="utf-8"))
+
+    def test_a_current_page_is_left_as_it_is(self) -> None:
+        page = self.root / map_check.PAGE
+        page.write_bytes(page.read_text(encoding="utf-8").replace("\n", "\r\n").encode("utf-8"))
+        before = page.read_bytes()
+        self.assertEqual(self.failures(), [])
+        self.assertEqual(page.read_bytes(), before)
 
     def test_the_tooling_tests_run_only_when_scripts_changed(self) -> None:
         for test in check.TESTS:
