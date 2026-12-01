@@ -29,6 +29,10 @@ Added 2026-12-01, when scripts/check began to rewrite the page and run the tooli
   with the tests always running every other test here makes each copy run its own test_commands.py without end.
 - 'if run.returncode != 0:' made 'if False:': fails test_the_tooling_tests_run_only_when_scripts_changed.
 - 'found += failed_tests(root, changed)' made 'found += []': fails test_the_tooling_tests_run_only_when_scripts_changed.
+  (Both 'found += failed_tests' and the walk's own 'if found:' then became the one gate below.)
+- 'if found:' before 'tooling tests and verify walk: not run' made 'if False:': fails
+  test_the_tooling_tests_wait_for_the_map_and_doc_checks and test_the_walk_waits_for_the_map_and_doc_checks, run
+  alone for the reason above.
 """
 
 from __future__ import annotations
@@ -137,6 +141,14 @@ class CommandsTest(unittest.TestCase):
         self.assertEqual(len(found), 1, found)
         self.assertIn("tooling tests: scripts/test_doc_check.py failed", found[0])
         self.assertIn("; fix: ", found[0])
+
+    def test_the_tooling_tests_wait_for_the_map_and_doc_checks(self) -> None:
+        for test in check.TESTS:
+            (self.root / test).write_text("raise SystemExit('the cause')\n", encoding="utf-8")
+        self.edit("verify/desktop.md", "## Gotchas", "## Notes")
+        found = self.failures({"scripts/doc_check.py"})
+        self.assertTrue(found)
+        self.assertFalse([f for f in found if f.startswith("tooling tests:")], found)
 
     def test_only_changed_verify_files_are_walked(self) -> None:
         self.assertIsNone(check.walk_ids({"README.md", "hooks/register.tsx"}))
