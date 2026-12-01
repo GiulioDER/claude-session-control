@@ -11,8 +11,8 @@ on pull requests that touch `verify/` or the walk. On a scheduled run that fails
 python scripts/test_verify_walk.py
 ```
 
-It works when the tests print `OK`. To walk every file: `python scripts/verify_walk.py`; to walk
-one: `python scripts/verify_walk.py pause`.
+It works when the tests print `OK`. `scripts/check` walks the `verify/` files that changed, and
+every file when the walk itself changed.
 
 ## Evidence
 

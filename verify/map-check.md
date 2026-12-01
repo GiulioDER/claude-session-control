@@ -2,13 +2,14 @@
 
 ## Reach it
 
-The `map-check` job of every pull request (`.github/workflows/docs.yml`), or
-`python scripts/map_check.py` from the repository root.
+The `map-check` job of every pull request (`.github/workflows/docs.yml`), or `scripts/check`
+from the repository root, which runs it. `scripts/new` and `scripts/check` belong to this feature.
 
 ## Drive it
 
 ```verify
 python scripts/test_map_check.py
+python scripts/test_commands.py
 python scripts/map_check.py
 ```
 
@@ -24,4 +25,4 @@ The printed counts.
 - It reads the list of features from the code with patterns over `types/index.d.ts`,
   `hooks/register.tsx` and the file names in `window/`, `.github/` and `scripts/`. If one of those
   patterns finds nothing, it fails and says so, rather than passing over an empty list.
-- A stale `docs/features.md` fails it: run `python scripts/map_check.py --write`.
+- A stale `docs/features.md` fails it in CI; `scripts/check` rewrites the page before checking.

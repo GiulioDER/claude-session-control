@@ -50,7 +50,7 @@ Every Markdown file is listed with its kind in the `[documents]` table of `docs/
 - A path may end in `#anchor`, text that must appear in the file. Several features share
   `hooks/register.tsx`, so they claim its parts by anchor; no part is claimed twice.
 - Once anything cites an id, it does not change.
-- After editing the map, run `python scripts/map_check.py --write` to regenerate the page.
+- `scripts/check` rewrites `docs/features.md` from the map; never edit the page by hand.
 
 ## The standard a change must meet
 
@@ -94,18 +94,22 @@ its kind's example may replace it: move the `exemplar` mark in the same pull req
 
 ## Checks
 
-Run `scripts/check` (or `python scripts/check`) before a pull request. It runs the map check, the
-doc check and, for the `verify/` files that differ from the main branch, the walk. Each failure ends
-with `fix:` and the one change that removes it: make that change and run it again. The checkers'
-source is not needed.
+Run `scripts/check` (or `python scripts/check`) before a pull request; it is the only check to run
+by hand. It rewrites `docs/features.md`, runs the map check and the doc check, the checkers' own
+tests when a file under `scripts/` changed, and the walk for the `verify/` files that changed. Each
+failure ends with `fix:` and the one change that removes it: make that change and run it again. The
+checkers' source is not needed.
 
-| CI job | Runs on | Locally |
-|---|---|---|
-| `version` (`.github/check-version.sh`) | every pull request | `bash .github/check-version.sh origin/main` after committing |
-| `map-check` (`scripts/map_check.py`) | every pull request | `python scripts/map_check.py` and `python scripts/test_map_check.py`; `python scripts/test_commands.py` tests `scripts/check` and `scripts/new` |
-| `doc-check` (`scripts/doc_check.py`) | every pull request | `python scripts/doc_check.py` and `python scripts/test_doc_check.py` |
-| `verify` (`scripts/verify_walk.py`) | weekly, by hand, and on pull requests that touch `verify/` or the walk | `python scripts/verify_walk.py [id ...]`, then `python scripts/test_verify_walk.py` |
-| `mod-tests` (`.github/workflows/mod-tests.yml`) | every pull request, on Linux, macOS and Windows | `claude plugin test .` |
+CI runs these jobs. Locally, `scripts/check` covers the three checks; the version job compares
+commits, and every recipe of a shipped feature lists the version raise.
+
+| CI job | Runs on |
+|---|---|
+| `version` (`.github/check-version.sh`) | every pull request |
+| `map-check` (`scripts/map_check.py`) | every pull request |
+| `doc-check` (`scripts/doc_check.py`) | every pull request |
+| `verify` (`scripts/verify_walk.py`) | weekly, by hand, and on pull requests that touch `verify/` or the walk |
+| `mod-tests` (`.github/workflows/mod-tests.yml`) | every pull request, on Linux, macOS and Windows |
 
 The bar's tests are not in CI, because they need a desktop session. Run all the feature tests
 before a pull request:

@@ -131,7 +131,7 @@ def render(features: dict) -> str:
     lines = [
         "# Feature map",
         "",
-        f"Generated from `{MAP}` by `python scripts/map_check.py --write`. Edit the map, not this page.",
+        f"Generated from `{MAP}` by `scripts/check`. Edit the map, not this page.",
         "",
     ]
     for kind in sorted({f["kind"] for f in features.values()}):
@@ -236,7 +236,7 @@ def check(root: Path = ROOT) -> tuple[list[str], dict]:
 
     page = root / PAGE
     if not page.is_file() or page.read_text(encoding="utf-8") != render(features):
-        problems.append(f"{PAGE} is stale; fix: run python scripts/map_check.py --write")
+        problems.append(f"{PAGE} is stale; fix: run scripts/check, which rewrites it")
 
     listed_tests = {f for fe in features.values() for e in fe.get("tests", []) for f in expand(split(e)[0], files)}
     listed_docs = {f for fe in features.values() for e in fe.get("docs", []) for f in expand(split(e)[0], files)}
@@ -251,10 +251,14 @@ def check(root: Path = ROOT) -> tuple[list[str], dict]:
     return problems, report
 
 
+def write_page(root: Path = ROOT) -> None:
+    features = tomllib.loads((root / MAP).read_text(encoding="utf-8")).get("features", {})
+    (root / PAGE).write_text(render(features), encoding="utf-8", newline="\n")
+
+
 def main(argv: list[str]) -> int:
     if "--write" in argv:
-        features = tomllib.loads((ROOT / MAP).read_text(encoding="utf-8")).get("features", {})
-        (ROOT / PAGE).write_text(render(features), encoding="utf-8", newline="\n")
+        write_page()
         print(f"wrote {PAGE}")
     problems, report = check()
     for p in problems:

@@ -21,6 +21,14 @@ restored after; each failed (FAIL, not ERROR) the tests named.
 - scripts/map_check.py 'if PLACEHOLDER in str(f[field]):' made 'if False:': fails test_a_stub_is_refused_until_it_is_filled.
 - scripts/map_check.py 'held = [... if PLACEHOLDER in line]' made 'held = []': fails test_a_stub_is_refused_until_it_is_filled.
 - scripts/map_check.py 'fix: run scripts/new {found[fid]} {fid}' made 'fix: add an entry': fails test_a_missing_entry_points_at_scripts_new.
+
+Added 2026-12-01, when scripts/check began to rewrite the page and run the tooling tests; same method:
+- 'map_check.write_page(root)' made 'None': fails test_the_page_is_rewritten_from_the_map.
+- 'if not any(f.startswith("scripts/") for f in changed):' made 'if True:': fails test_the_tooling_tests_run_only_when_scripts_changed.
+- the same line made 'if False:': fails test_the_tooling_tests_run_only_when_scripts_changed, run alone, because
+  with the tests always running every other test here makes each copy run its own test_commands.py without end.
+- 'if run.returncode != 0:' made 'if False:': fails test_the_tooling_tests_run_only_when_scripts_changed.
+- 'found += failed_tests(root, changed)' made 'found += []': fails test_the_tooling_tests_run_only_when_scripts_changed.
 """
 
 from __future__ import annotations
@@ -113,6 +121,22 @@ class CommandsTest(unittest.TestCase):
         self.assertTrue(any(f.startswith("doc check: README.md:") for f in found), found)
         for line in found:
             self.assertIn("; fix: ", line)
+
+    def test_the_page_is_rewritten_from_the_map(self) -> None:
+        self.edit(map_check.MAP, 'summary  = "The bar window docked in the title bar',
+                  'summary  = "The ping window docked in the title bar')
+        self.assertEqual(self.failures(), [])
+        self.assertIn("The ping window docked", (self.root / map_check.PAGE).read_text(encoding="utf-8"))
+
+    def test_the_tooling_tests_run_only_when_scripts_changed(self) -> None:
+        for test in check.TESTS:
+            (self.root / test).write_text("print('ran')\n", encoding="utf-8")
+        (self.root / "scripts/test_doc_check.py").write_text("raise SystemExit('the cause')\n", encoding="utf-8")
+        self.assertEqual(self.failures({"README.md"}), [])
+        found = self.failures({"scripts/doc_check.py"})
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("tooling tests: scripts/test_doc_check.py failed", found[0])
+        self.assertIn("; fix: ", found[0])
 
     def test_only_changed_verify_files_are_walked(self) -> None:
         self.assertIsNone(check.walk_ids({"README.md", "hooks/register.tsx"}))

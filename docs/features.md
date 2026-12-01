@@ -1,6 +1,6 @@
 # Feature map
 
-Generated from `docs/features.toml` by `python scripts/map_check.py --write`. Edit the map, not this page.
+Generated from `docs/features.toml` by `scripts/check`. Edit the map, not this page.
 
 ## action
 

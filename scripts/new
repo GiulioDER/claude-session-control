@@ -91,7 +91,7 @@ def main(argv: list[str], root: Path = ROOT) -> int:
     (root / "verify").mkdir(exist_ok=True)
     (root / f"verify/{fid}.md").write_text(VERIFY.format(id=fid, fill=PLACEHOLDER), encoding="utf-8", newline="\n")
     print(f"\nWrote the stub [features.{fid}] in {MAP} and verify/{fid}.md.")
-    print(f"Fill every {PLACEHOLDER}, then run python scripts/map_check.py --write and scripts/check until it passes.")
+    print(f"Fill every {PLACEHOLDER}, then run scripts/check until it passes.")
     return 0
 
 
