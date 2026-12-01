@@ -136,7 +136,7 @@ verify   = "verify/check-version.md"
 [features.map-check]
 kind     = "tooling"
 summary  = "CI: fails when this map disagrees with the code; scripts/check runs every check, scripts/new starts a feature"
-code     = ["scripts/map_check.py", "scripts/repo_files.py", "scripts/check", "scripts/new",
+code     = ["scripts/map_check.py", "scripts/repo_files.py", "scripts/fixture.py", "scripts/check", "scripts/new",
             ".github/workflows/docs.yml#map-check:"]
 tests    = ["scripts/test_map_check.py", "scripts/test_commands.py"]
 docs     = ["AGENTS.md#scripts/map_check.py", "AGENTS.md#scripts/new"]

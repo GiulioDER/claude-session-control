@@ -29,7 +29,7 @@ MAP = "docs/features.toml"
 PAGE = "docs/features.md"
 VERIFY_SECTIONS = ("## Reach it", "## Drive it", "## Evidence", "## Gotchas")
 FIELDS = ("kind", "summary", "code", "tests", "docs", "change", "verify")
-HELPERS = {"repo_files"}
+HELPERS = {"repo_files", "fixture"}
 PLACEHOLDER = "FILL IN"
 SOURCES = {
     "action": "the `Action` union in types/index.d.ts",

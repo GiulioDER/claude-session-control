@@ -3,11 +3,10 @@
 
 Run: scripts/check   (or python scripts/check; exit 1 on any failure)
 
-Rewrites docs/features.md from the map, then runs the map check and the doc check. Once both pass,
-it runs the checkers' own tests when a file under scripts/ differs from origin/main (they copy this
-tree as their fixture, so they assume it passes the checks), then the verify walk for each
-verify/<id>.md that differs (every file when scripts/verify_walk.py differs). Do what a failure's
-"fix:" says; nothing else needs to be run by hand.
+Rewrites docs/features.md from the map, then runs the map check, the doc check and, when a file
+under scripts/ differs from origin/main, the checkers' own tests. Once all of them pass, it walks
+each verify/<id>.md that differs (every file when scripts/verify_walk.py differs). Do what a
+failure's "fix:" says; nothing else needs to be run by hand.
 """
 
 from __future__ import annotations
@@ -68,10 +67,7 @@ def failures(root: Path, changed: set[str]) -> list[str]:
     map_check.write_page(root)
     found = [f"map check: {p}" for p in map_check.check(root)[0]]
     found += [f"doc check: {p}" for p in doc_check.check(root)]
-    if found:
-        print("tooling tests and verify walk: not run until the map check and the doc check pass")
-        return found
-    found = failed_tests(root, changed)
+    found += failed_tests(root, changed)
     ids = walk_ids(changed)
     if found or ids is None:
         return found

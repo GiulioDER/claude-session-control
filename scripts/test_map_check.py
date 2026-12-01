@@ -1,9 +1,9 @@
-"""Tests for the map check: each breaks a copy of this repository in one way.
+"""Tests for the map check: each breaks the fixture repository (scripts/fixture.py) in one way.
 
 Run: python scripts/test_map_check.py
 
 Invariant: every way the map can drift from the code fails the check with its own message, and
-the repository as committed passes.
+the fixture passes.
 
 Red proof, recorded 2026-11-30: each line below was a one-line mutation of scripts/map_check.py,
 run with `python -B` (no cached bytecode) and restored after; each failed the tests named.
@@ -35,7 +35,6 @@ Added 2026-12-01, when each problem gained its fix and 'if len(marked) != 1:' be
 from __future__ import annotations
 
 import re
-import shutil
 import sys
 import tempfile
 import unittest
@@ -45,17 +44,14 @@ HERE = Path(__file__).parent
 sys.path.insert(0, str(HERE))
 
 import map_check  # noqa: E402 the path line above makes the sibling module importable
-from repo_files import repo_files  # noqa: E402 same reason
+import fixture  # noqa: E402 same reason
 
 
 class MapCheckTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
-        for rel in repo_files(map_check.ROOT):
-            dst = self.root / rel
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy(map_check.ROOT / rel, dst)
+        fixture.write(self.root)
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
@@ -76,7 +72,7 @@ class MapCheckTest(unittest.TestCase):
             self.assertIn("; fix: ", p, "every problem names its fix")
         return "\n".join(problems)
 
-    def test_the_repository_passes(self) -> None:
+    def test_the_fixture_passes(self) -> None:
         self.assertEqual(self.problems(), "")
 
     def test_a_feature_missing_from_the_map_fails(self) -> None:

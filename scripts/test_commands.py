@@ -1,4 +1,4 @@
-"""Tests for scripts/check and scripts/new, on a copy of this repository.
+"""Tests for scripts/check and scripts/new, on the fixture repository (scripts/fixture.py).
 
 Run: python scripts/test_commands.py
 
@@ -35,6 +35,16 @@ Added 2026-12-01, when scripts/check began to rewrite the page and run the tooli
   alone for the reason above.
 - scripts/map_check.py 'if not page.is_file() or page.read_text(encoding="utf-8") != text:' in write_page made
   'if True:': fails test_a_current_page_is_left_as_it_is.
+
+Added 2026-12-01, when the tests moved from a copy of this repository to scripts/fixture.py and the
+gate above was removed (the tooling tests no longer read this tree, so they run whatever the map and
+doc checks find; the 'run alone' notes above no longer apply). Same method, whole file each time:
+- 'found += failed_tests(root, changed)' made 'found += [] if found else failed_tests(root, changed)':
+  fails test_the_tooling_tests_run_when_a_check_fails.
+- 'if not any(f.startswith("scripts/") for f in changed):' made 'if True:': fails
+  test_the_tooling_tests_run_only_when_scripts_changed, test_the_tooling_tests_run_when_a_check_fails.
+- the same line made 'if False:': fails test_the_tooling_tests_run_only_when_scripts_changed and six others
+  that pass no scripts/ path, and now ends instead of running without end.
 """
 
 from __future__ import annotations
@@ -42,7 +52,6 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import io
-import shutil
 import sys
 import tempfile
 import unittest
@@ -53,7 +62,7 @@ HERE = Path(__file__).parent
 sys.path.insert(0, str(HERE))
 
 import map_check  # noqa: E402 the path line above makes the sibling module importable
-from repo_files import repo_files  # noqa: E402 same reason
+import fixture  # noqa: E402 same reason
 
 def load(name: str):
     """Import scripts/<name>, which has no .py extension so that it runs as a command."""
@@ -92,10 +101,7 @@ class CommandsTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
-        for rel in repo_files(map_check.ROOT):
-            dst = self.root / rel
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy(map_check.ROOT / rel, dst)
+        fixture.write(self.root)
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
@@ -116,7 +122,7 @@ class CommandsTest(unittest.TestCase):
             code = new.main(list(argv), self.root)
         return code, out.getvalue()
 
-    def test_the_repository_passes(self) -> None:
+    def test_the_fixture_passes(self) -> None:
         self.assertEqual(self.failures(), [])
 
     def test_map_and_doc_failures_each_name_their_fix(self) -> None:
@@ -129,10 +135,9 @@ class CommandsTest(unittest.TestCase):
             self.assertIn("; fix: ", line)
 
     def test_the_page_is_rewritten_from_the_map(self) -> None:
-        self.edit(map_check.MAP, 'summary  = "The bar window docked in the title bar',
-                  'summary  = "The ping window docked in the title bar')
+        self.edit(map_check.MAP, 'summary  = "Finds the working sessions"', 'summary  = "Finds the pinged sessions"')
         self.assertEqual(self.failures(), [])
-        self.assertIn("The ping window docked", (self.root / map_check.PAGE).read_text(encoding="utf-8"))
+        self.assertIn("Finds the pinged sessions",(self.root / map_check.PAGE).read_text(encoding="utf-8"))
 
     def test_a_current_page_is_left_as_it_is(self) -> None:
         page = self.root / map_check.PAGE
@@ -151,13 +156,13 @@ class CommandsTest(unittest.TestCase):
         self.assertIn("tooling tests: scripts/test_doc_check.py failed", found[0])
         self.assertIn("; fix: ", found[0])
 
-    def test_the_tooling_tests_wait_for_the_map_and_doc_checks(self) -> None:
+    def test_the_tooling_tests_run_when_a_check_fails(self) -> None:
         for test in check.TESTS:
             (self.root / test).write_text("raise SystemExit('the cause')\n", encoding="utf-8")
         self.edit("verify/desktop.md", "## Gotchas", "## Notes")
         found = self.failures({"scripts/doc_check.py"})
-        self.assertTrue(found)
-        self.assertFalse([f for f in found if f.startswith("tooling tests:")], found)
+        self.assertTrue([f for f in found if f.startswith("map check: desktop:")], found)
+        self.assertEqual(len([f for f in found if f.startswith("tooling tests:")]), len(check.TESTS), found)
 
     def test_only_changed_verify_files_are_walked(self) -> None:
         self.assertIsNone(check.walk_ids({"README.md", "hooks/register.tsx"}))
@@ -209,8 +214,8 @@ class CommandsTest(unittest.TestCase):
         end = map_text.index("\n\n", start)
         map_text = map_text[:start] + (
             '[features.lint-x]\nkind     = "tooling"\nsummary  = "Lints x"\n'
-            'code     = ["scripts/lint_x.py"]\ntests    = []\ndocs     = ["AGENTS.md#Checks"]\n'
-            'change   = ["AGENTS.md"]\nverify   = "verify/lint-x.md"') + map_text[end:]
+            'code     = ["scripts/lint_x.py"]\ntests    = []\ndocs     = ["README.md#How it works"]\n'
+            'change   = ["README.md"]\nverify   = "verify/lint-x.md"') + map_text[end:]
         (self.root / map_check.MAP).write_text(map_text, encoding="utf-8", newline="\n")
         (self.root / "verify/lint-x.md").write_text(
             FAILING_VERIFY.replace("pause", "lint-x").replace("echo the cause >&2; false", "true"),
