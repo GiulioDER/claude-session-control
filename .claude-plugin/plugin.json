@@ -1,6 +1,6 @@
 {
   "name": "session-control",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "description": "Pause, resume or stop every running Claude Code desktop session from one bar in the title bar.",
   "author": { "name": "GiulioDER" },
   "license": "MIT",

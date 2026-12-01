@@ -123,6 +123,16 @@ change   = ["window/test_titlebar.py", "README.md",
             { path = ".claude-plugin/plugin.json", when = "always: raise the version, CI fails without it" }]
 verify   = "verify/titlebar.md"
 
+[features.unseen_tk]
+kind     = "bar-module"
+summary  = "Test support: every Tk window the bar's tests open is fully transparent, so a test run never flashes on screen"
+code     = ["window/unseen_tk.py"]
+tests    = ["window/test_titlebar.py#def test_test_windows_cannot_be_seen"]
+docs     = ["README.md#The window tests draw transparent windows"]
+change   = ["window/test_titlebar.py", "window/test_desktop.py", "README.md",
+            { path = ".claude-plugin/plugin.json", when = "always: raise the version, CI fails without it" }]
+verify   = "verify/unseen_tk.md"
+
 # Tooling: the scripts in .github/ and scripts/ that are not tests or shared helpers.
 
 [features.check-version]

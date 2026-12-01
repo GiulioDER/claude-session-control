@@ -17,6 +17,7 @@ Generated from `docs/features.toml` by `python scripts/map_check.py --write`. Ed
 | `activity` | The scanner: counts a session as working from its transcript, subagents and background tasks, and lists the ones waiting on the user | yes | [verify/activity.md](../verify/activity.md) |
 | `desktop` | The Windows and macOS sides of the bar: the Claude window, its colour and the config numbers |  | [verify/desktop.md](../verify/desktop.md) |
 | `titlebar` | The bar window docked in the title bar: keys, count, waiting timer, list and sound, confirm prompt and heartbeat |  | [verify/titlebar.md](../verify/titlebar.md) |
+| `unseen_tk` | Test support: every Tk window the bar's tests open is fully transparent, so a test run never flashes on screen |  | [verify/unseen_tk.md](../verify/unseen_tk.md) |
 
 ## command
 

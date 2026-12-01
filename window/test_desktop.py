@@ -36,6 +36,9 @@ from desktop import (  # noqa: E402 same reason
     run_command,
 )
 import desktop as desktop_module  # noqa: E402 same reason
+import unseen_tk  # noqa: E402 same reason
+
+unseen_tk.install()
 
 
 class Clock:
@@ -255,7 +258,7 @@ class DesktopContractTest(unittest.TestCase):
 
 COVER_WINDOW = """
 import tkinter as tk
-r = tk.Tk(); r.title("covered-app-test"); r.geometry("400x200+60+60")
+r = tk.Tk(); r.title("covered-app-test"); r.geometry("400x200+60+60"); r.attributes("-alpha", 0.0)
 r.after(300, r.focus_force); r.after(8000, r.destroy); r.mainloop()
 """
 
