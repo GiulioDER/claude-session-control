@@ -83,6 +83,8 @@ python window/test_titlebar.py
 python window/test_desktop.py
 ```
 
+The window tests draw transparent windows (`window/unseen_tk.py`), so running them never flashes on screen; they still need a desktop session.
+
 `tsconfig.json` extends `.claude-plugin/types/tsconfig.json`, which the engine writes when it loads the mod; in a fresh clone, editors and `tsc` resolve the types only after that.
 
 ## License

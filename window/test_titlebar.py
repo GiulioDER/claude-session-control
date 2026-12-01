@@ -1,6 +1,6 @@
 """Tests for the bar window, driven with real Tk events against a temporary bridge folder.
 
-Run: python window/test_titlebar.py   (needs a desktop session: it opens a small window)
+Run: python window/test_titlebar.py   (needs a desktop session: it opens small windows, transparent through unseen_tk)
 
 Red proof, recorded 2026-11-29 on a scratch copy of titlebar.pyw:
 - redraw() resizing the canvas to its headline text (the layout of the bar in the user's
@@ -44,6 +44,9 @@ sys.modules["titlebar"] = titlebar
 _loader.exec_module(titlebar)
 
 from desktop import Rect
+import unseen_tk
+
+unseen_tk.install()
 
 
 class BarTest(unittest.TestCase):
@@ -120,6 +123,18 @@ class BarTest(unittest.TestCase):
         self.bar.confirm_stop()
         self.assertEqual(self.command(), "stop")
         self.assertIsNone(self.bar.confirm_window)
+
+    def test_test_windows_cannot_be_seen(self) -> None:
+        """Invariant: the windows these tests open, the bar and its popups, are fully transparent.
+
+        Opaque, each run flashed about 150 windows on the person's screen (2026-12-01).
+        Red proof 2026-12-01: this file without its `unseen_tk.install()` call fails on the
+        first `assertEqual`, alpha 1.0.
+        """
+        self.assertEqual(float(self.bar.root.attributes("-alpha")), 0.0)
+        self.click("stop")
+        self.assertEqual(float(self.bar.confirm_window.attributes("-alpha")), 0.0)
+        self.bar.cancel_stop()
 
     def test_background_follows_a_light_title_bar(self) -> None:
         """Invariant: the bar takes the title bar's colour, keys and text included."""
