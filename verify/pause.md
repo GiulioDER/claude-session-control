@@ -14,15 +14,16 @@ The mod's test and the bar's test for Pause, against a faked engine and a tempor
 log=$(mktemp)
 claude plugin test . >"$log" 2>&1 || { cat "$log"; exit 1; }
 grep -F "(pass) Pause messages each running session once" "$log"
+grep -F "(pass) Pause interrupts running turns first" "$log"
 python window/test_titlebar.py BarTest.test_pause_sends_on_one_click
 ```
 
-It works when both commands exit 0: the first prints `(pass)` for the Pause test, the second `OK`.
+It works when both commands exit 0: the first prints `(pass)` for the two Pause tests, the second `OK`.
 The bar's test opens a small Tk window, so it needs a desktop session on Windows or macOS; CI walks on `windows-latest`.
 
 By hand, in the desktop app, with at least one other session working: press ❚❚. Within a few
-seconds the working session receives a message asking it to write a handoff note to
-`~/.claude/handoff/<session id>.md` and wait, and the bar's log reads "paused N of N". Do this
+seconds the working session's turn is interrupted and it receives a message asking it to write a
+handoff note to `~/.claude/handoff/<session id>.md` and wait, and the bar's log reads "paused N of N". Do this
 only with sessions you are willing to pause: it messages every working session.
 
 ## Evidence

@@ -23,7 +23,7 @@ if sys.version_info < (3, 11):
     sys.exit(2)
 
 import activity  # noqa: E402 the version check above must run before this import
-from desktop import Desktop, choose_desktop, config_number, replace  # noqa: E402 as above
+from desktop import Desktop, choose_desktop, config_flag, config_number, replace  # noqa: E402 as above
 
 BG = "#191919"
 BORDER = "#303030"
@@ -35,6 +35,7 @@ DANGER = "#c9483f"
 OK = "#5fa86a"
 IDLE = "#6b6b6b"
 WARN = "#d9a557"
+ASKING = "#6a9fd8"
 
 BAR_HEIGHT = 32
 MIN_LEFT_GAP = 560
@@ -47,6 +48,10 @@ COMMAND_TTL_SECONDS = 15.0
 SCAN_SECONDS = 3.0
 EXIT_AFTER_SECONDS = 15.0
 LOG_LIMIT_BYTES = 200_000
+TITLE_WIDTH = 360
+# What each waiting reason from activity.py and the mod reads as in the list.
+REASONS = {"question": "question", "plan": "plan to approve", "permission": "permission",
+           "wrap-up": "next step", "reply": "question in reply", "stuck": "stuck: queue not moving"}
 
 def read_status(path: Path) -> dict | None:
     try:
@@ -75,10 +80,22 @@ def scan_forever(folder: Path) -> None:
     roots = activity.default_roots()
     while True:
         try:
-            write_json(folder / "activity.json", activity.report(roots, time.time()))
+            write_json(folder / "activity.json", activity.report(roots, time.time(), folder, config_number(folder, "waitingHours", activity.WAIT_HOURS)))
         except Exception as err:  # noqa: BLE001 a failed scan must not end the thread; the next one retries
             print(f"activity scan failed: {err}", file=sys.stderr, flush=True)
         time.sleep(SCAN_SECONDS)
+
+
+def waited(seconds: float) -> str:
+    """How long a session has waited, short enough for the bar: 40s, 4m, 1h 05m, 2d 3h."""
+    s = max(0, int(seconds))
+    if s < 60:
+        return f"{s}s"
+    if s < 3600:
+        return f"{s // 60}m"
+    if s < 86400:
+        return f"{s // 3600}h {s % 3600 // 60:02d}m"
+    return f"{s // 86400}d {s % 86400 // 3600}h"
 
 
 def write_command(folder: Path, action: str) -> str:
@@ -114,7 +131,7 @@ SUPERSAMPLE = 4
 
 # Fixed layout in base pixels: the window never changes size, so nothing moves under the pointer.
 TEXT_LEFT = 8
-TEXT_WIDTH = 150
+TEXT_WIDTH = 190
 TEXT_RIGHT = TEXT_LEFT + TEXT_WIDTH
 HEAD_RIGHT = TEXT_RIGHT + 12
 DOT_LEFT = HEAD_RIGHT + 2
@@ -274,8 +291,12 @@ class Bar:
         self.pressed: Key | None = None
         self.log_window: tk.Toplevel | None = None
         self.missing_since: float | None = None
+        self.visibility: tuple[bool, str] | None = None
+        self.drawn_above: str | None = None
         self.is_closed = False
         self.dots: dict[str, tk.PhotoImage] = {}
+        # Each wait the bar has seen, by session and start; None until the first status read.
+        self.announced: set[tuple[str, float]] | None = None
         step = KEY_WIDTH + KEY_GAP
         self.pills = {
             "resume": Key("resume", "play", KEYS_LEFT),
@@ -416,6 +437,22 @@ class Bar:
             return False
         return time.time() - self.status.get("updatedAt", 0) / 1000 <= OFFLINE_SECONDS
 
+    def waiting(self) -> list[dict]:
+        """The sessions waiting on the user, oldest first, as the controller last listed them."""
+        listed = (self.status or {}).get("waiting") or []
+        found = [w for w in listed if isinstance(w, dict) and isinstance(w.get("since"), (int, float))]
+        return sorted(found, key=lambda w: w["since"])
+
+    def announce(self) -> None:
+        """One sound for each wait that began since the last read; none for waits open when the bar started."""
+        if not self.is_online():
+            return
+        current = {(str(w.get("sessionId")), w["since"]) for w in self.waiting()}
+        fresh = set() if self.announced is None else current - self.announced
+        self.announced = current | (self.announced or set())
+        if fresh and config_flag(self.folder, "sound", True):
+            self.desktop.chime()
+
     def headline(self) -> tuple[str, str]:
         if not self.is_online():
             return WARN, "controller offline"
@@ -430,6 +467,9 @@ class Bar:
         working = int(st.get("working", 0))
         subagents = int(st.get("subagents", 0))
         pending = int(st.get("pending", 0))
+        waiting = self.waiting()
+        if waiting:
+            return ASKING, f"{len(waiting)} waiting · {waited(time.time() - waiting[0]['since'] / 1000)} · {working} working"
         text = f"{working} working" + (f" · {subagents} subagent{'s' if subagents != 1 else ''}" if subagents else "")
         text += f" · {pending} paused" if pending else ""
         if not st.get("isScanned", False):
@@ -476,6 +516,15 @@ class Bar:
             self.log_window = None
             return
         top, inner, text = self.popup(12, 8)
+        waiting = self.waiting()
+        if waiting:
+            tk.Label(inner, text="Waiting on you", bg=self.bg, fg=ASKING, font=self.font, anchor="w").pack(fill="x")
+            for w in waiting:
+                title = fit(str(w.get("title") or w.get("sessionId", "")), self.font, TITLE_WIDTH)
+                reason = REASONS.get(str(w.get("reason")), str(w.get("reason", "")))
+                row = f"{waited(time.time() - w['since'] / 1000):>7}  {title}  ({reason})"
+                tk.Label(inner, text=row, bg=self.bg, fg=text, font=self.font, anchor="w", justify="left").pack(fill="x")
+            tk.Frame(inner, bg=self.muted, height=1).pack(fill="x", pady=6)
         lines = (self.status or {}).get("log", [])[-12:]
         error = (self.status or {}).get("error")
         if not lines and not error:
@@ -501,6 +550,9 @@ class Bar:
         if time.time() - self.beat_at >= HEARTBEAT_SECONDS:
             self.beat_at = time.time()
             write_json(self.folder / "bar.json", {"pid": os.getpid(), "at": int(self.beat_at * 1000)})
+        # Read while hidden too: a session that starts waiting while Claude is minimized still sounds.
+        self.status = read_status(self.status_path)
+        self.announce()
         alive = self.owner is not None and self.desktop.is_alive(self.owner)
         owner = self.owner if alive else self.desktop.find_claude()
         if owner is None:
@@ -515,8 +567,15 @@ class Bar:
         elif self.missing_since is not None or self.owner is None:
             lifecycle(self.folder, f"claude window found {owner}")
             self.missing_since = None
-        slot = None if owner is None or self.desktop.is_hidden(owner) else self.slot(owner)
+        if owner is None:
+            hidden_because = "no claude window"
+        elif self.desktop.is_hidden(owner):
+            hidden_because = "claude minimized or not in front"
+        else:
+            hidden_because = None
+        slot = None if hidden_because else self.slot(owner)
         if slot is None:
+            self.note_visibility(False, hidden_because or "claude window too narrow for the bar")
             self.owner = owner
             self.root.withdraw()
         else:
@@ -526,9 +585,25 @@ class Bar:
                 self.root.update_idletasks()
             self.desktop.attach(self.root, owner)
             self.place(slot)
+            self.note_visibility(True, f"on claude window {owner}")
+            self.note_covered(self.desktop.covered_app(self.root, owner))
             self.sample_background()
-            self.status = read_status(self.status_path)
             self.redraw()
+
+    def note_visibility(self, shown: bool, reason: str) -> None:
+        """One bar.log line each time the bar shows or hides, with why; repeats of a state stay quiet."""
+        if (shown, reason) != self.visibility:
+            self.visibility = (shown, reason)
+            lifecycle(self.folder, f"{'show' if shown else 'hide'}: {reason}")
+
+    def note_covered(self, app: str | None) -> None:
+        """One bar.log line when the bar starts being drawn above another app in front, one when it stops."""
+        if app != self.drawn_above:
+            if app is not None:
+                lifecycle(self.folder, f"wrong: bar drawn above {app}, which is in front")
+            else:
+                lifecycle(self.folder, f"bar back behind the app in front ({self.drawn_above})")
+            self.drawn_above = app
 
     def run(self) -> None:
         self.root.after(0, self.follow)

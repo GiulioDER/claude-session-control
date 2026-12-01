@@ -7,12 +7,13 @@
 
 [features.pause]
 kind     = "action"
-summary  = "Tell every working session to finish its step, write a handoff note and wait"
+summary  = "Interrupt every working session, have it write a handoff note at once and wait"
 code     = ["hooks/register.tsx#function pauseText", "hooks/register.tsx#async function doPause"]
 tests    = ["hooks/register.test.tsx#Pause messages each running session once",
             "hooks/register.test.tsx#two presses at once pause each session once",
+            "hooks/register.test.tsx#Pause interrupts running turns first",
             "window/test_titlebar.py#def test_pause_sends_on_one_click"]
-docs     = ["README.md#Pause** tells every working session"]
+docs     = ["README.md#Pause** interrupts every working session"]
 change   = ["types/index.d.ts#export type Action",
             "hooks/register.tsx#async function act(",
             "hooks/register.tsx#<Button",
@@ -91,7 +92,7 @@ verify   = "verify/pane.md"
 
 [features.activity]
 kind     = "bar-module"
-summary  = "The scanner: counts a session as working from its transcript, subagents and background tasks"
+summary  = "The scanner: counts a session as working from its transcript, subagents and background tasks, and lists the ones waiting on the user"
 code     = ["window/activity.py"]
 tests    = ["window/test_activity.py"]
 docs     = ["README.md#**The scanner**"]
@@ -114,13 +115,23 @@ verify   = "verify/desktop.md"
 
 [features.titlebar]
 kind     = "bar-module"
-summary  = "The bar window docked in the title bar: keys, count, confirm prompt and heartbeat"
+summary  = "The bar window docked in the title bar: keys, count, waiting timer, list and sound, confirm prompt and heartbeat"
 code     = ["window/titlebar.pyw"]
 tests    = ["window/test_titlebar.py"]
 docs     = ["README.md#**The bar**"]
 change   = ["window/test_titlebar.py", "README.md",
             { path = ".claude-plugin/plugin.json", when = "always: raise the version, CI fails without it" }]
 verify   = "verify/titlebar.md"
+
+[features.unseen_tk]
+kind     = "bar-module"
+summary  = "Test support: every Tk window the bar's tests open is fully transparent, so a test run never flashes on screen"
+code     = ["window/unseen_tk.py"]
+tests    = ["window/test_titlebar.py#def test_test_windows_cannot_be_seen"]
+docs     = ["README.md#The window tests draw transparent windows"]
+change   = ["window/test_titlebar.py", "window/test_desktop.py", "README.md",
+            { path = ".claude-plugin/plugin.json", when = "always: raise the version, CI fails without it" }]
+verify   = "verify/unseen_tk.md"
 
 # Tooling: the .sh and .py scripts in .github/ and scripts/ that are not tests or shared helpers.
 
