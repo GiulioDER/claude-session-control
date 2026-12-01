@@ -133,7 +133,7 @@ change   = ["window/test_titlebar.py", "window/test_desktop.py", "README.md",
             { path = ".claude-plugin/plugin.json", when = "always: raise the version, CI fails without it" }]
 verify   = "verify/unseen_tk.md"
 
-# Tooling: the scripts in .github/ and scripts/ that are not tests or shared helpers.
+# Tooling: the .sh and .py scripts in .github/ and scripts/ that are not tests or shared helpers.
 
 [features.check-version]
 kind     = "tooling"
@@ -146,11 +146,12 @@ verify   = "verify/check-version.md"
 
 [features.map-check]
 kind     = "tooling"
-summary  = "CI: fails when this map disagrees with the code, or docs/features.md is stale"
-code     = ["scripts/map_check.py", "scripts/repo_files.py", ".github/workflows/docs.yml#map-check:"]
-tests    = ["scripts/test_map_check.py"]
-docs     = ["AGENTS.md#scripts/map_check.py"]
-change   = ["scripts/test_map_check.py", "AGENTS.md",
+summary  = "CI: fails when this map disagrees with the code; scripts/check runs every check, scripts/new starts a feature"
+code     = ["scripts/map_check.py", "scripts/repo_files.py", "scripts/fixture.py", "scripts/check", "scripts/new",
+            ".github/workflows/docs.yml#map-check:"]
+tests    = ["scripts/test_map_check.py", "scripts/test_commands.py"]
+docs     = ["AGENTS.md#scripts/map_check.py", "AGENTS.md#scripts/new"]
+change   = ["scripts/test_map_check.py", "scripts/test_commands.py", "AGENTS.md",
             { path = ".github/workflows/docs.yml", when = "the command CI runs changes" }]
 exemplar = true
 verify   = "verify/map-check.md"

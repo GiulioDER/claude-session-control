@@ -2,8 +2,8 @@
 
 ## Reach it
 
-The `doc-check` job of every pull request (`.github/workflows/docs.yml`), or
-`python scripts/doc_check.py` from the repository root.
+The `doc-check` job of every pull request (`.github/workflows/docs.yml`), or `scripts/check`
+from the repository root, which runs it.
 
 ## Drive it
 

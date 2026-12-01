@@ -1,6 +1,6 @@
 # Feature map
 
-Generated from `docs/features.toml` by `python scripts/map_check.py --write`. Edit the map, not this page.
+Generated from `docs/features.toml` by `scripts/check`. Edit the map, not this page.
 
 ## action
 
@@ -43,5 +43,5 @@ Generated from `docs/features.toml` by `python scripts/map_check.py --write`. Ed
 |---|---|---|---|
 | `check-version` | CI: fails when shipped files changed but the plugin version did not |  | [verify/check-version.md](../verify/check-version.md) |
 | `doc-check` | CI: fails on a broken link or path, a record without its banner, or a change in the dash count |  | [verify/doc-check.md](../verify/doc-check.md) |
-| `map-check` | CI: fails when this map disagrees with the code, or docs/features.md is stale | yes | [verify/map-check.md](../verify/map-check.md) |
+| `map-check` | CI: fails when this map disagrees with the code; scripts/check runs every check, scripts/new starts a feature | yes | [verify/map-check.md](../verify/map-check.md) |
 | `verify-walk` | Weekly CI: runs every verify block and opens an issue when one fails |  | [verify/verify-walk.md](../verify/verify-walk.md) |

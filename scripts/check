@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""Run every repository check; each failure prints the one change that removes it.
+
+Run: scripts/check   (or python scripts/check; exit 1 on any failure)
+
+Rewrites docs/features.md from the map, then runs the map check, the doc check and, when a file
+under scripts/ differs from origin/main, the checkers' own tests. Once all of them pass, it walks
+each verify/<id>.md that differs (every file when scripts/verify_walk.py differs). Do what a
+failure's "fix:" says; nothing else needs to be run by hand.
+"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import doc_check  # noqa: E402 the path line above makes the sibling module importable
+import map_check  # noqa: E402 same reason
+import verify_walk  # noqa: E402 same reason
+
+ROOT = map_check.ROOT
+TESTS = ("scripts/test_map_check.py", "scripts/test_doc_check.py", "scripts/test_commands.py",
+         "scripts/test_verify_walk.py")
+TAIL_LINES = 40
+
+
+def changed_files(root: Path) -> set[str]:
+    """Files that differ from the merge base with origin/main (or main), plus new untracked files."""
+    def git(*args: str) -> list[str]:
+        run = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
+        return run.stdout.splitlines() if run.returncode == 0 else []
+
+    base = git("merge-base", "HEAD", "origin/main") or git("merge-base", "HEAD", "main")
+    files = set(git("ls-files", "--others", "--exclude-standard"))
+    if base:
+        files |= set(git("diff", "--name-only", base[0]))
+    return files
+
+
+def walk_ids(changed: set[str]) -> list[str] | None:
+    """The verify ids to walk: None for none, [] for every one."""
+    if "scripts/verify_walk.py" in changed:
+        return []
+    ids = sorted(Path(f).stem for f in changed if f.startswith("verify/") and f.endswith(".md"))
+    return ids or None
+
+
+def failed_tests(root: Path, changed: set[str]) -> list[str]:
+    """Run the checkers' own tests when the tooling changed; one failure line per failing file."""
+    if not any(f.startswith("scripts/") for f in changed):
+        return []
+    found = []
+    for test in TESTS:
+        run = subprocess.run([sys.executable, "-B", test], cwd=root, capture_output=True, text=True)
+        if run.returncode != 0:
+            print(f"{test}: FAILED, last {TAIL_LINES} lines of output:")
+            print("\n".join((run.stdout + run.stderr).splitlines()[-TAIL_LINES:]))
+            found.append(f"tooling tests: {test} failed (its output is above); "
+                         f"fix: make scripts/ pass it, or correct the test if the change means to alter that behaviour")
+    return found
+
+
+def failures(root: Path, changed: set[str]) -> list[str]:
+    map_check.write_page(root)
+    found = [f"map check: {p}" for p in map_check.check(root)[0]]
+    found += [f"doc check: {p}" for p in doc_check.check(root)]
+    found += failed_tests(root, changed)
+    ids = walk_ids(changed)
+    if found or ids is None:
+        return found
+    return [f"verify walk: {name}: a verify block failed (its command and output are above); "
+            f"fix: make the feature pass the block, or correct the block if it is wrong"
+            for name, _, _ in verify_walk.walk(root, ids)]
+
+
+def main() -> int:
+    found = failures(ROOT, changed_files(ROOT))
+    for line in found:
+        print(line)
+    print(f"scripts/check: {len(found)} failures" if found else "scripts/check: every check passes")
+    return 1 if found else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
